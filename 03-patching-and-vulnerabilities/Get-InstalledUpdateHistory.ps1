@@ -59,14 +59,10 @@
        and validate-security.
 
 .PARAMETER ComputerName
-    Computers to read through PowerShell remoting. Without it, the local computer is read. Requires
-    -AcknowledgeAuthorisation.
+    Computers to read through PowerShell remoting. Without it, the local computer is read.
 
 .PARAMETER Credential
     Credential for the remote computers. Without it, the current account is used.
-
-.PARAMETER AcknowledgeAuthorisation
-    Confirms that you are authorised to read the named computers. Required with -ComputerName.
 
 .PARAMETER RecentDays
     Window in days for InstallsRecent and FailedRecent. Default 30.
@@ -93,13 +89,13 @@
     Reads the local computer.
 
 .EXAMPLE
-    .\Get-InstalledUpdateHistory.ps1 -ComputerName app01.example.com, app02.example.com -AcknowledgeAuthorisation -MaxDaysSinceInstall 35 -OutputPath .\out\update-history.csv
+    .\Get-InstalledUpdateHistory.ps1 -ComputerName app01.example.com, app02.example.com -MaxDaysSinceInstall 35 -OutputPath .\out\update-history.csv
 
     Reads two servers through PowerShell remoting, adds a finding where nothing was installed in the last
     35 days, and saves the result.
 
 .EXAMPLE
-    .\Get-InstalledUpdateHistory.ps1 -ComputerName app01.example.com -AcknowledgeAuthorisation -Detail | Where-Object Result -eq 'Failed' | Format-Table Date, Title, HResult
+    .\Get-InstalledUpdateHistory.ps1 -ComputerName app01.example.com -Detail | Where-Object Result -eq 'Failed' | Format-Table Date, Title, HResult
 
     Lists the failed installations on one server with their error codes.
 
@@ -136,9 +132,9 @@
                   InstalledOn is not always a readable date: check one machine you know before you rely
                   on LastHotFix. A recent installation does not prove that every needed update is
                   installed; the assessment items in this folder answer that.
-    Validation  : static-checked 2026-12-07. Only the platform check and the -AcknowledgeAuthorisation
-                  check were run, on PowerShell 7 on macOS. The Windows reads were not run by the
-                  maintainers.
+    Validation  : static-checked 2026-12-07. Only the platform check and the handling of a computer
+                  that cannot be reached (with Invoke-Command mocked) were run, on PowerShell 7 on
+                  macOS. The Windows reads were not run by the maintainers.
 
 .LINK
     https://learn.microsoft.com/windows/win32/api/wuapi/nn-wuapi-iupdatesearcher
@@ -176,8 +172,6 @@ param(
 
     [pscredential]$Credential,
 
-    [switch]$AcknowledgeAuthorisation,
-
     [ValidateRange(1, 3650)]
     [int]$RecentDays = 30,
 
@@ -198,9 +192,6 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($ComputerName -and -not $AcknowledgeAuthorisation) {
-    throw 'With -ComputerName the script connects to the named computers over WinRM. Run it only against systems you are authorised to assess, and add -AcknowledgeAuthorisation to confirm.'
-}
 if ($Credential -and -not $ComputerName) {
     Write-Warning '-Credential is only used with -ComputerName. The local computer is read with the current account.'
 }

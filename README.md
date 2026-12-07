@@ -34,7 +34,7 @@ The toolkit is the practical companion to the Spirhed whitepaper [*Cyber Resilie
 **Several deadlines were already running.**
 
 - Publicly trusted TLS certificates issued from 15 March 2026 may live at most 200 days. The limit falls to 100 days on 15 March 2027 and 47 days on 15 March 2029 (CA/Browser Forum Baseline Requirements, section 6.3.2). Renewal by hand does not keep up.
-- TLS 1.0 and 1.1 were deprecated by the IETF in 2021 (RFC 8996). Azure Blob Storage stopped accepting them on 3 February 2026, and Azure SQL has retired them.
+- TLS 1.0 and 1.1 were deprecated by the IETF in 2021 (RFC 8996). Microsoft set 3 February 2026 as the date when Azure Blob Storage stops supporting them, and Azure SQL has retired them.
 - Windows 11 24H2 and Windows Server 2025 removed NTLMv1 and require SMB signing in more cases than before. Windows Server 2025 domain controllers require LDAP signing on new deployments, and since the April and July 2026 security updates, domain controllers no longer assume RC4 for Kerberos accounts without an explicit encryption type. Servers on older versions keep the old defaults until someone changes them.
 - Microsoft retired the legacy Log Analytics agent in August 2024. After 2 March 2026 its data upload can stop at any time without notice, so a machine that still depends on it can go silent without anyone noticing.
 

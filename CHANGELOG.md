@@ -28,7 +28,7 @@ First published version. Companion to the whitepaper *Cyber Resilience at Machin
 
 ### Validation
 
-- All 105 queries `schema-checked` on 2026-12-06 or 2026-12-07. A second, independent check of 26 query files against Microsoft Learn on 2026-12-07; its confirmed findings were corrected before release.
+- All 105 queries `schema-checked` on 2026-12-06 or 2026-12-07. A second, independent check of 26 query files against Microsoft Learn on 2026-12-07 (14 in categories 01-06 and 10, 12 in categories 07-09); its confirmed findings were corrected before release.
 - 22 scripts `static-checked` on 2026-12-06 or 2026-12-07. Most were also run with simulated data.
 - TLS-PS-01 and CRT-PS-02 `run-verified` on 2026-12-07 in a lab, against local OpenSSL test servers.
 - Tools: `Test-ToolkitContent.ps1`, `New-Catalogue.ps1`, `Get-QueryText.ps1` and `New-EvidenceManifest.ps1` `run-verified` on 2026-12-06 against the toolkit's own files or generated test files. The four runners `static-checked` on 2026-12-06.
@@ -36,7 +36,7 @@ First published version. Companion to the whitepaper *Cyber Resilience at Machin
 ### Known limits
 
 - The maintainers have not run any item against a production environment, and no script on Windows against a real system. See [docs/validation.md](docs/validation.md).
-- Some items depend on details that Microsoft Learn does not document. They are listed in [docs/validation.md](docs/validation.md), section 5, and in each item's `LIMITATIONS`.
+- Some items depend on details that Microsoft Learn does not document, or on Microsoft pages that disagree with each other. Both are listed in [docs/validation.md](docs/validation.md), section 5, and in each item's `LIMITATIONS`.
 
 ### Retired
 

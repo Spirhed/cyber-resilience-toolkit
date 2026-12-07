@@ -12,14 +12,16 @@
 // WHY         : Microsoft notes that credentials are always exposed on the computer an administrator works
 //               from, and that interactive, Remote Desktop, batch and service logons also leave reusable
 //               credentials on the target. A Domain Admins token on an ordinary server or workstation means
-//               control of the whole domain can be taken from that device. NSM ICT Security Principles 2.6.5 asks to minimise the privileges of management
-//               accounts. This query shows where the most privileged Active Directory groups are actually used.
+//               control of the whole domain can be taken from that device. NSM ICT Security Principles 2.6.5
+//               asks to minimise the privileges of management accounts. This query shows where the most
+//               privileged Active Directory groups are actually used.
 // HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
 //               tools/Invoke-MdeHuntingQuery.ps1 -Path ./08-identities-and-secrets/mde-domain-admin-logons.kql
 // PARAMETERS  : lookback - how far back to look. Default 14 days.
 //               expectedDevices - devices where these logons are expected, for example domain controllers and
 //                                 dedicated administration workstations, as lower-case DeviceName values.
-//                                 Default empty: all devices are shown.
+//                                 DeviceName is the device's fully qualified domain name, for example
+//                                 dc01.example.com. Default empty: all devices are shown.
 // HOW TO READ : One row per device and account. DomainAdminLogons, EnterpriseAdminLogons and SchemaAdminLogons
 //               count the logons whose token held that group. The token shows the group membership at the time
 //               of logon, including temporary elevation. LogonTypes shows how the account logged on. Domain
@@ -40,13 +42,13 @@
 //               them. Group membership can change after logon. Advanced hunting keeps 30 days of data by
 //               default.
 // SOURCES     :
-//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicelogonevents-table (retrieved 2026-12-07) - table schema, access-token context fields and sample query
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicelogonevents-table (retrieved 2026-12-07) - table schema (DeviceName is the device FQDN), access-token context fields and sample query
 //   - https://learn.microsoft.com/en-us/windows-server/identity/securing-privileged-access/reference-tools-logon-types (retrieved 2026-12-07) - credential exposure on source and target computers
 //   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-overview (retrieved 2026-12-07) - data retention
 // VALIDATION  : schema-checked 2026-12-07
 
 let lookback = 14d;                     // how far back to look
-let expectedDevices = dynamic([]);      // lower-case DeviceName values where these logons are expected
+let expectedDevices = dynamic([]);      // lower-case DeviceName values (FQDN) where these logons are expected
 DeviceLogonEvents
 | where Timestamp > ago(lookback)
 | where InitiatingProcessFileName =~ "lsass.exe"

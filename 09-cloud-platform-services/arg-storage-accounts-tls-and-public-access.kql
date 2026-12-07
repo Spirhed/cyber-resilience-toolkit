@@ -49,15 +49,17 @@
 //               only permits public containers; the query does not see the access level of each container.
 //               It does not show IP rules, virtual network rules or private endpoints (see CLD-ARG-08), and it
 //               does not show which clients actually use Shared Key, SAS tokens or old TLS; only logs show
-//               that. The minimum TLS setting applies to Blob, Data Lake, Queue and Table Storage, not to Azure
-//               Files. Values come from the resource provider and may lag a recent change.
+//               that. The page on the minimum TLS setting covers Blob, Data Lake, Queue and Table Storage and
+//               not Azure Files, but says that accounts with file shares use the same setting; the migration
+//               page says Azure Files in the same account follows the same TLS requirement. Values come from
+//               the resource provider and may lag a recent change.
 // SOURCES     :
 //   - https://learn.microsoft.com/en-us/azure/templates/microsoft.storage/storageaccounts (retrieved 2026-12-06) - property names, allowed values, default interpretation of unset values
 //   - https://learn.microsoft.com/en-us/azure/storage/common/shared-key-authorization-prevent (retrieved 2026-12-06) - Shared Key is permitted when AllowSharedKeyAccess is null or true
 //   - https://learn.microsoft.com/en-us/azure/storage/blobs/anonymous-read-access-prevent (retrieved 2026-12-06) - AllowBlobPublicAccess, null value, Microsoft audit script
-//   - https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-minimum-version (retrieved 2026-12-07) - TLS 1.0 is permitted when the minimum is not set; Azure Storage supports TLS 1.2 and 1.3; applies to Blob, Data Lake, Queue and Table Storage, not Azure Files
+//   - https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-minimum-version (retrieved 2026-12-07) - TLS 1.0 is permitted when the minimum is not set; Azure Storage supports TLS 1.2 and 1.3; the page covers Blob, Data Lake, Queue and Table Storage, not Azure Files; accounts with file shares use the same setting
 //   - https://learn.microsoft.com/azure/storage/common/storage-network-security-set-default-access (retrieved 2026-12-07) - storage accounts accept connections from clients on any network by default
-//   - https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-migrate-to-tls2 (retrieved 2026-12-06) - end of TLS 1.0 and 1.1 for Blob Storage on 3 February 2026
+//   - https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-migrate-to-tls2 (retrieved 2026-12-07) - end of TLS 1.0 and 1.1 for Blob Storage on 3 February 2026; Azure Files, Queue and Table Storage in the same account follow the same TLS requirements
 //   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - supported operators in Resource Graph
 //   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
 //   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-network-security (retrieved 2026-12-06) - NS-2 Secure cloud native services with network controls

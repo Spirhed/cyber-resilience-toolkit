@@ -62,14 +62,10 @@
        reduce-exposure.
 
 .PARAMETER ComputerName
-    Computers to read through PowerShell remoting. Without it, the local computer is read. Requires
-    -AcknowledgeAuthorisation.
+    Computers to read through PowerShell remoting. Without it, the local computer is read.
 
 .PARAMETER Credential
     Credential for the remote computers. Without it, the current account is used.
-
-.PARAMETER AcknowledgeAuthorisation
-    Confirms that you are authorised to read the named computers. Required with -ComputerName.
 
 .PARAMETER OutputPath
     Optional path to a CSV file. The rows are also written to the pipeline.
@@ -80,12 +76,12 @@
     Reads the local computer, including the Windows Update Agent flag.
 
 .EXAMPLE
-    .\Get-PendingRebootStatus.ps1 -ComputerName app01.example.com, db01.example.com -AcknowledgeAuthorisation -OutputPath .\out\pending-restart.csv
+    .\Get-PendingRebootStatus.ps1 -ComputerName app01.example.com, db01.example.com -OutputPath .\out\pending-restart.csv
 
     Reads two servers through PowerShell remoting and saves the result.
 
 .EXAMPLE
-    .\Get-PendingRebootStatus.ps1 -ComputerName (Get-Content .\servers.txt) -AcknowledgeAuthorisation | Where-Object PendingForUpdates | Sort-Object UptimeDays -Descending | Format-Table ComputerName, UptimeDays, LastBootUpTime
+    .\Get-PendingRebootStatus.ps1 -ComputerName (Get-Content .\servers.txt) | Where-Object PendingForUpdates | Sort-Object UptimeDays -Descending | Format-Table ComputerName, UptimeDays, LastBootUpTime
 
     Lists the servers where updates wait for a restart, longest uptime first.
 
@@ -113,9 +109,10 @@
                   names are checked; they do not say whether CurrentRebootAttempts is a value or a
                   subkey, so both are checked. An indicator that is False does not prove that every
                   update is complete: use the assessment items in this folder for that.
-    Validation  : static-checked 2026-12-07. Only the platform check, the -AcknowledgeAuthorisation check
-                  and the logic that combines the indicators were run, on PowerShell 7 on macOS. The
-                  Windows reads were not run by the maintainers.
+    Validation  : static-checked 2026-12-07. Only the platform check, the handling of a computer that
+                  cannot be reached (with Invoke-Command mocked) and the logic that combines the
+                  indicators were run, on PowerShell 7 on macOS. The Windows reads were not run by the
+                  maintainers.
 
 .LINK
     https://learn.microsoft.com/intune/configmgr/core/servers/deploy/install/list-of-prerequisite-checks#pending-system-restart
@@ -141,17 +138,12 @@ param(
 
     [pscredential]$Credential,
 
-    [switch]$AcknowledgeAuthorisation,
-
     [string]$OutputPath
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($ComputerName -and -not $AcknowledgeAuthorisation) {
-    throw 'With -ComputerName the script connects to the named computers over WinRM. Run it only against systems you are authorised to assess, and add -AcknowledgeAuthorisation to confirm.'
-}
 if ($Credential -and -not $ComputerName) {
     Write-Warning '-Credential is only used with -ComputerName. The local computer is read with the current account.'
 }

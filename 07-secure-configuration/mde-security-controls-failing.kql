@@ -12,8 +12,8 @@
 // WHY         : A protection that has been switched off on one server is often the gap an attacker uses to
 //               stay unseen. The secure configuration assessment groups such checks in the category "Security
 //               controls". NSM ICT Security Principles 2.3.8 asks not to deactivate exploit protection
-//               functions, and 2.4.4 asks for an active firewall on all clients and servers. This query lists
-//               the devices where those protections are not in place, one row per device.
+//               functions. This query lists the devices where those protections are not in place, one row
+//               per device.
 // HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
 //               tools/Invoke-MdeHuntingQuery.ps1 -Path ./07-secure-configuration/mde-security-controls-failing.kql
 // PARAMETERS  : deviceAge - how recent the device record in DeviceInfo must be. Default 7 days.
@@ -26,7 +26,7 @@
 //               must stay off (for example a product that requires it), record the exception, the compensating
 //               control and an expiry date. The result is evidence for "Remove unnecessary exposure".
 // MAPS TO     : Plan: reduce-exposure, validate-security | Scorecard: Mitigation latency |
-//               NIST CSF 2.0: PR.PS-01, DE.CM-09 | NSM: 2.3.5, 2.3.8, 2.4.4
+//               NIST CSF 2.0: PR.PS-01, DE.CM-09 | NSM: 2.3.5, 2.3.8
 // LIMITATIONS : The assessment table holds the current state of each check, so there is no lookback filter and
 //               no history. The DeviceTvm tables exist only in Defender XDR advanced hunting and return no rows
 //               in Microsoft Sentinel. A device that is not onboarded, or that has lost its sensor, does not

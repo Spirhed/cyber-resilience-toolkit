@@ -44,7 +44,8 @@ Windows defaults:
 
 Azure:
 
-- https://learn.microsoft.com/azure/storage/common/transport-layer-security-configure-migrate-to-tls2 (retrieved 2026-12-07) - Azure Blob Storage stopped supporting TLS 1.0 and 1.1 on 3 February 2026
+- https://learn.microsoft.com/azure/storage/common/transport-layer-security-configure-migrate-to-tls2 (retrieved 2026-12-07) - 3 February 2026 as the date when Azure Blob Storage stops supporting TLS 1.0 and 1.1; Azure Files, Queue and Table Storage in the same account follow the same requirements
+- https://learn.microsoft.com/azure/storage/common/transport-layer-security-configure-minimum-version (retrieved 2026-12-07) - Azure Storage supports TLS 1.2 and 1.3, yet an account without a minimum permits TLS 1.0 or later; the page does not cover Azure Files, although accounts with file shares use the same setting; the minimum is enforced at the application layer
 - https://learn.microsoft.com/azure/azure-sql/database/connectivity-settings (retrieved 2026-12-06) - TLS 1.0 and 1.1 retired in Azure SQL
 - https://learn.microsoft.com/azure/azure-monitor/agents/azure-monitor-agent-migration (retrieved 2026-12-07) - Log Analytics agent retired on 31 August 2024; its data upload can stop at any time after 2 March 2026
 

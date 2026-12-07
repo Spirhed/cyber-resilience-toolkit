@@ -104,7 +104,11 @@
                   PowerShell 7 on macOS reported TLS 1.3 as not supported, so the TLS 1.3 column
                   says NotTested there. SSL 2.0 and 3.0 are not tested. The script does not list every
                   cipher suite the endpoint accepts; for that, use a dedicated scanner such as the
-                  nmap script ssl-enum-ciphers or testssl.sh from an authorised host.
+                  nmap script ssl-enum-ciphers or testssl.sh from an authorised host. Some services
+                  enforce the minimum TLS version after the handshake. Microsoft documents this for
+                  Azure Storage: a protocol-level test such as this one can report older versions as
+                  accepted, although requests that use them fail. For Azure resources, also check the
+                  configured minimum with TLS-ARG-01.
     Validation  : run-verified 2026-12-07, PowerShell 7 on macOS, against local OpenSSL test servers
                   limited to different protocol versions. TLS 1.0, 1.1 and 1.2 results verified.
                   TLS 1.3 detection not verified, see Limitations. Not run on Windows by the
@@ -115,6 +119,9 @@
 
 .LINK
     https://learn.microsoft.com/windows/win32/secauthn/tls-10-11-deprecation-in-windows
+
+.LINK
+    https://learn.microsoft.com/azure/storage/common/transport-layer-security-configure-minimum-version
 
 .LINK
     https://learn.microsoft.com/dotnet/api/system.net.security.sslstream.authenticateasclient

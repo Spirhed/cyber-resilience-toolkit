@@ -25,7 +25,7 @@ A `run-verified` line names the type, the platform and what the item was run aga
 
 - Every table, column, view and CMPivot entity was confirmed on the Microsoft Learn page listed under `SOURCES` in the header, with the retrieval date.
 - Where Learn does not document a detail the query needs, the query avoids it or the header says so under `LIMITATIONS`.
-- On 7 December 2026 a second, independent check compared 26 query files with Microsoft Learn. Its confirmed findings were corrected before release. Points that only live data can settle are recorded under `LIMITATIONS` in the item.
+- On 7 December 2026 a second, independent check compared 26 query files with Microsoft Learn: 14 in categories 01 to 06 and 10, and 12 in categories 07 to 09. Its confirmed findings were corrected before release. Points that only live data can settle are recorded under `LIMITATIONS` in the item.
 - None of the queries has been run against live data by the maintainers.
 
 **Scripts (24 items).**
@@ -75,7 +75,9 @@ The maintainers found these conflicts in Microsoft documentation while building 
 | Topic | What the pages say | How the toolkit handles it |
 | --- | --- | --- |
 | TLS 1.0 and 1.1 in Windows Server 2025 | The Schannel protocol table lists TLS 1.0 as enabled by default up to Windows 11 24H2 and Windows Server 2025. The removed and deprecated features page says both are disabled by default in Windows Server 2025. | TLS-PS-02 reports the conflict instead of choosing a default. TLS-PS-01 shows what the endpoint really accepts. |
-| Minimum TLS version on Azure Storage | The migration page says Azure Blob Storage stopped supporting TLS 1.0 and 1.1 on 3 February 2026. The page on the minimum TLS setting still says that an unset value allows TLS 1.0. | TLS-ARG-01 and CLD-ARG-02 name the retirement date and still report the setting, because it states the minimum the owner intends and is what Azure Policy checks. |
+| Minimum TLS version on Azure Storage | The migration page gives 3 February 2026 as the date when Azure Blob Storage stops supporting TLS 1.0 and 1.1, still written in the future tense, and says that Azure Files, Queue and Table Storage in the same account follow the same requirements. The page on the minimum TLS setting says both that Azure Storage supports TLS 1.2 and 1.3 and that an unset value permits TLS 1.0 or later. That page does not cover Azure Files, but says that accounts with file shares use the same setting. It also says that a test at the protocol level can show older versions as accepted, because the minimum is enforced at the application layer, after the connection is made. | TLS-ARG-01 and CLD-ARG-02 name the date and both statements, and still report a minimum below TLS 1.2 or not set, because it does not state the minimum the owner intends and is what Azure Policy checks. TLS-PS-01 names the protocol-level limit. |
+| Compliance status in machine configuration reports | The Resource Graph sample compares the `complianceStatus` of each setting in a report with `true`. The Az.GuestConfiguration reference describes the status as text: Compliant, NonCompliant or Pending. | CFG-ARG-01 treats both `true` and `Compliant` as compliant and lists every other value. |
+| Default permission model for new key vaults | The template reference says that a vault created without `enableRbacAuthorization` gets false, which means access policies. The Key Vault page on the default access model says that vaults created with API version 2026-02-01 or later default to Azure RBAC. | CLD-ARG-05 reads the value stored on each vault. It reports an empty value as the access policy model, which the default access model page describes for vaults created with older API versions. |
 | End of servicing for Windows 11 Home and Pro, version 26H2 | The lifecycle page shows 2028-10-09; the release health page shows 2028-10-10. | `reference/windows-lifecycle.csv` uses the lifecycle page and notes the difference. |
 
 Learn is silent on some details that items would need. In those cases the item avoids the detail or says so under `LIMITATIONS`. Examples:
@@ -84,5 +86,9 @@ Learn is silent on some details that items would need. In those cases the item a
 - The fields of the SMB1 access audit event (TLS-LAW-03).
 - The action names for inbound connections in `DeviceNetworkEvents` (OTL-MDE-05).
 - The plan name of the Defender for Cloud plan for AI services in the pricings reference (CLD-ARG-10).
+- Whether Resource Graph returns `properties.administrators`, which holds the Microsoft Entra-only setting, for Azure SQL logical servers (CLD-ARG-11).
+- Whether the runner's `-UseTenantScope` returns Azure role assignments made at management group scope (IDN-ARG-01). Assignments at the root scope need the AtScopeAboveAndBelow filter of the REST API, which the runner does not set.
+- How a resource with a risk accepted (waiver) exemption shows in the Defender for Cloud assessment records. The exemption page says only that such a resource might still appear in recommendations (CFG-ARG-02).
+- The name of the key that holds the subnet prefix in `DeviceNetworkInfo.IPAddresses`, and the value of `TunnelType` for adapters that are not tunnels (OTL-MDE-04).
 
 If you run one of these items and can confirm the detail, please report it, so the item can be tightened.

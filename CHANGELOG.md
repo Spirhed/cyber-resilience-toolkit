@@ -6,6 +6,13 @@ Versions follow [Semantic Versioning](https://semver.org/): a new item or catego
 
 Item IDs are never reused. A retired item keeps its line in this file, with the version and the reason.
 
+## [Unreleased]
+
+### Changed
+
+- 2026-12-07: Add README process maps for a bounded first run, findings-to-plan decisions and item validation. Clarify the current testing evidence, remaining validation gaps, workload and network effects, and result handling. Item counts and validation statuses are unchanged.
+- 2026-12-07: Clarify the private vulnerability reporting fallback when GitHub private reporting is unavailable.
+
 ## [1.0.0] - 2026-12-07
 
 First published version. Companion to the whitepaper *Cyber Resilience at Machine Speed* (version 0.5, 6 December 2026).

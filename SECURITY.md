@@ -4,8 +4,8 @@
 
 If you find a security problem in the toolkit itself, report it privately. Examples: a script that can change a system although it should only read, a script that can leak credentials or results, a runner that runs more than the query it was given, or a check in `tools/` that can be bypassed.
 
-- Use **private vulnerability reporting** on this repository: the Security tab, then "Report a vulnerability".
-- Or contact Spirhed through the contact page on [www.spirhed.com](https://www.spirhed.com/) and ask for the maintainers of the Cyber Resilience Toolkit.
+- If the Security tab offers **private vulnerability reporting**, use "Report a vulnerability".
+- If that option is unavailable, or you prefer to contact us directly, use the contact page on [www.spirhed.com](https://www.spirhed.com/) and ask for the maintainers of the Cyber Resilience Toolkit.
 
 Do not open a public issue or pull request for a security problem.
 

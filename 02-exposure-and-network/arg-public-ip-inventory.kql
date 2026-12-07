@@ -1,0 +1,66 @@
+// TITLE       : Public IP addresses in Azure, what each one is attached to, and its SKU
+// ID          : EXP-ARG-01
+// CATEGORY    : 02-exposure-and-network
+// QUESTION    : Which public IP addresses do we have in Azure, and which resource sits behind each one?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources (microsoft.network/publicipaddresses)
+// PREREQS     : Reader on the subscriptions or management groups in scope. No agent or data collection.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : The first task in the 90-day plan is to map all internet-exposed infrastructure
+//               (map-exposure). In Azure, the public IP resources are the front doors: each attached
+//               address gives a resource a route from the internet. NSM ICT Security Principles 2.4.1
+//               asks for access control on as many network ports as possible, and 2.2.3 for a network
+//               segmented in line with the risk. You can only control and segment the doors you know about.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./02-exposure-and-network/arg-public-ip-inventory.kql
+//               -UseTenantScope -OutputFolder ./out
+// PARAMETERS  : None.
+// HOW TO READ : One row per public IP resource. AttachedType and AttachedName are read from the ID of the
+//               IP configuration that uses the address, for example Microsoft.Network/networkInterfaces
+//               when the address sits on a virtual machine network interface, or
+//               Microsoft.Network/loadBalancers for a load balancer front end. Status is Attached, NAT
+//               gateway (outbound only) or Unattached (reserved, not in use). BasicSku is a finding: a
+//               Basic SKU address is open to inbound traffic by default, and Basic SKU public IPs were
+//               retired on 30 September 2025. A Standard SKU address is closed to inbound traffic until a
+//               network security group allows it. OnNetworkInterface means a virtual machine can be
+//               reached directly; check its network security groups with EXP-ARG-02 and EXP-ARG-03.
+// NEXT STEP   : Give every attached address an owner and a reason to exist, recorded in your asset
+//               register. Detach or delete the addresses nobody claims, after the resource group owner has
+//               agreed. Move management access off addresses on network interfaces (use a bastion host,
+//               VPN or just-in-time access). Upgrade Basic SKU addresses. Keep the result as evidence for
+//               map-exposure, and give the list of addresses to whoever runs the authorised external scan.
+// MAPS TO     : Plan: map-exposure, reduce-exposure | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-02, PR.IR-01 | NSM: 2.4.1, 2.2.3
+// LIMITATIONS : Resource Graph holds the current state only. There is no time filter and no history. The
+//               query sees only the subscriptions your account can read. It lists public IP resources
+//               only: public IP prefixes, per-instance public IP configurations on virtual machine scale
+//               sets (uniform model, which are not public IP resources), public endpoints of platform
+//               services such as storage, SQL and Key Vault (see 09-cloud-platform-services) and addresses
+//               outside Azure are not in the result. An attached address does not prove that any port is
+//               open: that depends on network security groups, firewalls and what listens behind it.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/rest/api/virtualnetwork/network-security-groups/get (retrieved 2026-12-06) - PublicIPAddress properties ipAddress, ipConfiguration, natGateway, dnsSettings.fqdn, publicIPAllocationMethod, publicIPAddressVersion and sku.name (Basic, Standard, StandardV2)
+//   - https://learn.microsoft.com/azure/virtual-network/ip-services/public-ip-addresses#sku (retrieved 2026-12-07) - Standard SKU closed to inbound traffic until an NSG allows it, Basic SKU open by default
+//   - https://learn.microsoft.com/azure/virtual-network/ip-services/public-ip-upgrade (retrieved 2026-12-07) - Basic SKU public IPs retired on 30 September 2025
+//   - https://learn.microsoft.com/azure/virtual-network/ip-services/public-ip-upgrade-vm (retrieved 2026-12-07) - per-instance public IP configurations on uniform scale sets are not public IP resources
+//   - https://learn.microsoft.com/azure/governance/resource-graph/samples/samples-by-category (retrieved 2026-12-07) - split() on resource IDs in Resource Graph
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - supported operators and limits
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.network/publicipaddresses'
+| extend AttachedTo = tostring(properties.ipConfiguration.id),
+         NatGatewayId = tostring(properties.natGateway.id),
+         Sku = tostring(sku.name)
+| extend IdParts = split(AttachedTo, '/')
+| extend AttachedType = iff(isempty(AttachedTo), '', strcat(tostring(IdParts[6]), '/', tostring(IdParts[7]))),
+         AttachedName = iff(isempty(AttachedTo), '', tostring(IdParts[8]))
+| extend Status = case(isnotempty(AttachedTo), 'Attached', isnotempty(NatGatewayId), 'NAT gateway', 'Unattached'),
+         BasicSku = Sku =~ 'Basic',
+         OnNetworkInterface = AttachedType =~ 'Microsoft.Network/networkInterfaces'
+| project id, name, IpAddress = tostring(properties.ipAddress), Status, AttachedType, AttachedName,
+          BasicSku, OnNetworkInterface, Sku, Allocation = tostring(properties.publicIPAllocationMethod),
+          IpVersion = tostring(properties.publicIPAddressVersion), Fqdn = tostring(properties.dnsSettings.fqdn),
+          AttachedTo, NatGatewayId, resourceGroup, subscriptionId, location
+| order by BasicSku desc, OnNetworkInterface desc, Status asc, id asc

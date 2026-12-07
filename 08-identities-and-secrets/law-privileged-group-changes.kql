@@ -1,0 +1,70 @@
+// TITLE       : Members added to or removed from privileged Active Directory and local groups
+// ID          : IDN-LAW-01
+// CATEGORY    : 08-identities-and-secrets
+// QUESTION    : Who was added to or removed from Domain Admins, Enterprise Admins, Schema Admins, the
+//               built-in operator groups or a local Administrators group, when, and by whom?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : SecurityEvent
+// PREREQS     : Windows security events from domain controllers and servers collected into the SecurityEvent
+//               table of the workspace, including event IDs 4728, 4729, 4732, 4733, 4756 and 4757. The audit
+//               subcategory Audit Security Group Management enabled for success on those computers. Log
+//               Analytics Reader on the workspace.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Membership of these groups gives control of servers or of the whole domain. A change that
+//               nobody can explain is either a gap in the change process or a sign of intrusion. NSM ICT
+//               Security Principles 2.6.5 asks to minimise the privileges of management accounts, and 3.3 to
+//               analyse the data from security monitoring. This query lists every addition and removal in the
+//               period, with the account that made it, so each change can be matched to an approved request.
+// HOW TO RUN  : Azure portal > Log Analytics workspace > Logs, or Microsoft Sentinel > Logs. Or run
+//               tools/Invoke-LawQuery.ps1 -Path ./08-identities-and-secrets/law-privileged-group-changes.kql -WorkspaceId 00000000-0000-0000-0000-000000000000
+// PARAMETERS  : lookback - how far back to look. Default 14 days.
+//               builtinGroupSids - built-in groups by well-known SID: Administrators (S-1-5-32-544), Account
+//                                  Operators (548), Server Operators (549), Print Operators (550) and Backup
+//                                  Operators (551).
+//               domainGroupRids - domain groups by relative ID: Domain Admins (512), Schema Admins (518),
+//                                 Enterprise Admins (519) and Group Policy Creator Owners (520).
+//               extraGroupNames - names of other groups to include, in lower case. Default empty.
+// HOW TO READ : One row per change, newest first. Change is Added or Removed. GroupSid S-1-5-32-544 is the
+//               built-in Administrators group: on a domain controller it is the domain's group, on a member
+//               server it is that server's local group. Computer is where the event was logged. MemberName is
+//               often a distinguished name for domain groups and can be "-" for local groups: use MemberSid
+//               then. ChangedBy is the account that made the change.
+// NEXT STEP   : Match each change with an approved change request. Treat a change without one as a possible
+//               incident and hand it to the security team. Changes made by accounts outside your list of
+//               administrators point to delegated rights that should be reviewed. Re-run on a schedule; the
+//               current members of these groups belong in the list for "Map privileged identities, service
+//               accounts and AI agents".
+// MAPS TO     : Plan: map-identities, validate-security | Scorecard: Privileged access |
+//               NIST CSF 2.0: PR.AA-05, PR.AA-01 | NSM: 2.6.5, 3.3
+// LIMITATIONS : Shows only events that were audited and collected; computers that do not send security events
+//               are not covered. Shows direct changes to the listed groups only: an account added to a group
+//               that is itself a member of Domain Admins does not show. The query lists changes, not the
+//               current members. The groups are matched on SID, so renaming them does not hide changes, except
+//               for extraGroupNames, which match on name.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/securityevent (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/audit-security-group-management (retrieved 2026-12-06) - audit subcategory and event IDs
+//   - https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4732 (retrieved 2026-12-06) - event fields, MemberName and MemberSid for local groups
+//   - https://learn.microsoft.com/en-us/azure/sentinel/customize-entity-activities (retrieved 2026-12-06) - SecurityEvent group membership columns in a Microsoft query
+//   - https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers (retrieved 2026-12-07) - well-known SIDs of built-in groups
+//   - https://learn.microsoft.com/en-us/windows/win32/secauthz/well-known-sids (retrieved 2026-12-07) - relative IDs of domain groups
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;     // how far back to look
+let builtinGroupSids = dynamic(["S-1-5-32-544", "S-1-5-32-548", "S-1-5-32-549",
+                                "S-1-5-32-550", "S-1-5-32-551"]);   // built-in privileged groups
+let domainGroupRids = dynamic(["512", "518", "519", "520"]);         // relative IDs of privileged domain groups
+let extraGroupNames = dynamic([]);                                    // other group names, lower case
+SecurityEvent
+| where TimeGenerated > ago(lookback)
+| where EventID in (4728, 4729, 4732, 4733, 4756, 4757)
+| extend Rid = tostring(split(TargetSid, "-")[-1])
+| where TargetSid in~ (builtinGroupSids)
+    or (TargetSid startswith "S-1-5-21-" and Rid in (domainGroupRids))
+    or tolower(TargetUserName) in (extraGroupNames)
+| extend Change = iff(EventID in (4728, 4732, 4756), "Added", "Removed")
+| project TimeGenerated, Computer, Change, GroupName = TargetUserName, GroupDomain = TargetDomainName,
+          GroupSid = TargetSid, MemberName, MemberSid, ChangedBy = SubjectAccount, ChangedBySid = SubjectUserSid,
+          EventID, Activity
+| order by TimeGenerated desc

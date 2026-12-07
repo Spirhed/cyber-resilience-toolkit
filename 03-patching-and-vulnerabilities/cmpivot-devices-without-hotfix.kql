@@ -1,0 +1,54 @@
+// TITLE       : Online devices that do not list a given update (KB) in Quick Fix Engineering, live
+// ID          : PAT-CMP-02
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : Which online devices in the collection do not list a specific update, for example the
+//               security update for a vulnerability that is being exploited?
+// DATA SOURCE : Configuration Manager CMPivot
+// TABLES      : QuickFixEngineering
+// PREREQS     : Configuration Manager with CMPivot. The Run CMPivot permission on the collection and Read on
+//               Inventory Reports; before version 2107 also Read on SMS Scripts and the default scope.
+//               Windows PowerShell 4 or later on the clients. Clients must be online.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : When an urgent update is released, the first question is which devices do not have it yet,
+//               and the answer is needed within hours. NSM ICT Security Principles 2.3.1 asks for centrally
+//               managed practices for security updates, and NIST CSF 2.0 ID.RA-01 asks that vulnerabilities
+//               in assets are identified. CMPivot asks the online devices directly instead of waiting for
+//               the next inventory cycle.
+// HOW TO RUN  : Configuration Manager console > Assets and Compliance > Device Collections > right-click a
+//               collection > Start CMPivot. Start with a small pilot collection. Replace KB0000000 in the
+//               query with the KB number you are looking for, then run it. tools/Get-QueryText.ps1 prints the
+//               query without the header.
+// PARAMETERS  : The KB number is written in the query (KB0000000), because CMPivot does not take let
+//               statements. Replace it before you run the query.
+// HOW TO READ : One row per online device whose Quick Fix Engineering list does not contain the KB. Every
+//               row is a finding. The pattern is the one CMPivot itself generates for "Show devices without".
+// NEXT STEP   : Check that the update is deployed to these devices with a deadline, and give the remaining
+//               devices an owner and a date. Devices that cannot take the update get an interim control (for
+//               example isolation or a workaround from the vendor) and a review date. Run the query again to
+//               follow progress. Evidence for the plan task reduce-exposure.
+// MAPS TO     : Plan: reduce-exposure | Scorecard: Mitigation latency | NIST CSF 2.0: ID.RA-01, PR.PS-02 |
+//               NSM: 2.3.1
+// LIMITATIONS : CMPivot runs live against clients that are online in the chosen collection; offline devices
+//               are not listed, so absence from the result is not proof of the update. CMPivot returns data
+//               only for clients of the current site unless it runs from the central administration site.
+//               Learn states that Win32_QuickFixEngineering returns updates supplied by Component Based
+//               Servicing, and not updates supplied by Windows Installer (MSI) or the Windows Update site, so
+//               first check that a device you know has the update is not in the result. Query for the newest
+//               update you expect: a device with a later cumulative update may not list an older KB number.
+//               The property name HotFixID is taken from the Win32_QuickFixEngineering class and the Quick Fix
+//               Engineering inventory class; Learn does not list the CMPivot entity's properties separately.
+//               Devices that return no Quick Fix Engineering rows at all do not appear.
+// SOURCES     :
+//   - https://learn.microsoft.com/intune/configmgr/core/servers/manage/cmpivot (retrieved 2026-12-07) - "Show devices without" pattern with summarize countif() by Device and where countif_ == 0; permissions by version, PowerShell 4 or later on clients, current site unless central administration site
+//   - https://learn.microsoft.com/intune/configmgr/core/servers/manage/cmpivot-overview (retrieved 2026-12-07) - entity QuickFixEngineering
+//   - https://learn.microsoft.com/intune/configmgr/core/servers/manage/cmpivot-changes (retrieved 2026-12-07) - CMPivot can query hardware inventory classes
+//   - https://learn.microsoft.com/windows/win32/cimwin32prov/win32-quickfixengineering (retrieved 2026-12-07) - HotFixID, InstalledOn, Component Based Servicing scope
+//   - https://learn.microsoft.com/intune/configmgr/core/clients/manage/inventory/resource-explorer-classes (retrieved 2026-12-06) - Quick Fix Engineering inventory class is Win32_QuickFixEngineering with HotFixID
+// VALIDATION  : schema-checked 2026-12-07
+
+QuickFixEngineering
+| summarize countif( (HotFixID == 'KB0000000') ) by Device
+| where (countif_ == 0)
+| project Device
+| order by Device asc

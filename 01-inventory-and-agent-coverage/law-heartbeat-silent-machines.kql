@@ -1,0 +1,60 @@
+// TITLE       : Machines that reported to the workspace recently but have stopped sending heartbeats
+// ID          : INV-LAW-01
+// CATEGORY    : 01-inventory-and-agent-coverage
+// QUESTION    : Which machines used to report to this Log Analytics workspace and have now gone silent?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : Heartbeat
+// PREREQS     : Log Analytics Reader on the workspace, or read access to the Heartbeat table. Machines that
+//               report through the Azure Monitor Agent with a data collection rule that sends to this
+//               workspace, or through the legacy Log Analytics agent.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : An agent that stops sending heartbeats has usually stopped sending the security and audit
+//               logs as well. The SOC sees no alert, only silence, and silence is easy to miss. NSM 3.2.5
+//               asks the organisation to verify that the monitoring works as intended, and this is the
+//               simplest check: a machine that reported last week and not today is a gap in monitoring
+//               until someone explains it. The query follows the "unavailable computers" pattern in the
+//               Azure Monitor sample queries for the Heartbeat table.
+// HOW TO RUN  : Azure portal > Log Analytics workspace > Logs, paste the query. Or run
+//               tools/Invoke-LawQuery.ps1 -Path ./01-inventory-and-agent-coverage/law-heartbeat-silent-machines.kql
+//               -WorkspaceId <workspace GUID> -OutputFolder ./out
+// PARAMETERS  : lookback    - how far back to look for a heartbeat (default 14d). A machine must have
+//                             reported at least once in this window to be listed.
+//               silentAfter - a machine with no heartbeat for this long counts as silent (default 24h).
+// HOW TO READ : One row per computer that reported within lookback but not within silentAfter.
+//               LastHeartbeat is the last heartbeat in UTC and HoursSilent the hours since. AgentCategories
+//               shows which agent sent the heartbeats (Azure Monitor Agent, Direct Agent for the legacy
+//               agent, SCOM Agent). ComputerEnvironment is Azure or Non-Azure. ResourceIds links the row to
+//               the Azure or Arc resource. Every row is a finding until someone explains it.
+// NEXT STEP   : Send the list to the server owners and the SOC the same day. For each machine: confirm it
+//               was switched off on purpose, or restore the agent and its network path. Until fixed, the
+//               SOC treats the machine as unmonitored. Keep the result as evidence for plan task
+//               validate-security, and use the gaps in the scenario for exercise-response.
+// MAPS TO     : Plan: validate-security, exercise-response | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: DE.CM-09, PR.PS-04 | NSM: 3.2.3, 3.2.5
+// LIMITATIONS : A machine that has been silent for longer than lookback does not appear; raise lookback
+//               (within the workspace retention) or compare saved results over time. Machines that never
+//               reported to this workspace are not here; INV-PS-02 finds them. An Azure Monitor Agent whose
+//               data collection rules send no data to this workspace sends no heartbeat here. Computer is
+//               the name the agent reports; two machines with the same name are merged. Run the query in
+//               each workspace that receives agent data.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/heartbeat (retrieved 2026-12-06) - columns TimeGenerated, Computer, Category, OSType, ComputerEnvironment, _ResourceId
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/queries/heartbeat (retrieved 2026-12-06) - sample query for unavailable computers
+//   - https://learn.microsoft.com/azure/azure-monitor/agents/azure-monitor-agent-manage#verify-installation (retrieved 2026-12-06) - Category value "Azure Monitor Agent" in Heartbeat
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;     // how far back to look for a heartbeat
+let silentAfter = 24h;  // no heartbeat for this long counts as silent
+Heartbeat
+| where TimeGenerated > ago(lookback)
+| summarize LastHeartbeat = max(TimeGenerated),
+            AgentCategories = make_set(Category),
+            ResourceIds = make_set(_ResourceId),
+            OSType = take_any(OSType),
+            ComputerEnvironment = take_any(ComputerEnvironment)
+    by Computer
+| where LastHeartbeat < ago(silentAfter)
+| extend HoursSilent = datetime_diff('hour', now(), LastHeartbeat)
+| project Computer, LastHeartbeat, HoursSilent, AgentCategories, OSType, ComputerEnvironment, ResourceIds
+| order by LastHeartbeat asc

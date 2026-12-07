@@ -1,0 +1,121 @@
+// TITLE       : Inbound remote access to zone jump hosts and to zone devices that bypass them
+// ID          : OTL-MDE-05
+// CATEGORY    : 10-ot-and-disconnected
+// QUESTION    : Who connects with RDP, VNC, SSH, Telnet, WinRM or vendor remote access ports to our zone jump hosts, and which zone devices are reached directly without going through a jump host?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceNetworkEvents, DeviceNetworkInfo
+// PREREQS     : The zone jump hosts, and ideally the Windows servers in the zone, onboarded to Microsoft
+//               Defender for Endpoint. A role that can run advanced hunting queries. The jump host names
+//               and the address ranges of the zone.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Remote access is the planned way into an isolated zone, and also the most direct way for an
+//               attacker. A jump host only reduces risk when it is the only way in and only the expected
+//               people and networks can reach it. NSM ICT Security Principles 2.2.4 asks that the most
+//               critical subnets are isolated, and principle 2.6 asks that access rights are controlled.
+//               This query checks both: who reaches the jump hosts, and whether anything reaches the zone
+//               around them.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Set jumpHosts and zoneRanges first: with both
+//               empty the query returns nothing. Set allowedSources to the networks that may reach the jump
+//               hosts. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./10-ot-and-disconnected/mde-remote-access-into-zone.kql
+// PARAMETERS  : lookback        - how far back to look. Default 14 days.
+//               jumpHosts       - DeviceName (FQDN) of each jump host into the zone. Default empty.
+//               zoneRanges      - IPv4 ranges of the zone in CIDR form. Default empty.
+//               allowedSources  - IPv4 ranges in CIDR form that may reach the jump hosts. Default empty.
+//               vendorPorts     - other inbound ports used by vendor remote access tools in your
+//                                 environment. Default empty.
+//               remoteAccessPorts - SSH 22, Telnet 23, Remote Desktop 3389, VNC (Remote Framebuffer) 5900
+//                                 and WinRM 5985 and 5986, with their IANA service names.
+// HOW TO READ : One row per receiving device, port and source address. Priority 1 is a jump host reached
+//               from a public address. Priority 2 is a jump host reached from a source outside
+//               allowedSources. Priority 3 is a zone device reached directly, not from a jump host: that is
+//               a path around the jump host. Priority 4 means allowedSources is not set, so the source could
+//               not be judged. Priority 5 is the expected pattern. ActionTypes shows how Defender recorded
+//               the connection. Processes shows the local service that received it.
+// NEXT STEP   : For priority 1 to 3, find the owner of the source and the reason, then close the path at
+//               the firewall or move it through the jump host, with a date. Check that remote access to the
+//               jump host requires phishing-resistant MFA and that vendor access is time-limited and
+//               approved per session. Document the accepted paths. Feed the result into the plan task
+//               "Review segmentation, administrative access and lateral movement risk".
+// MAPS TO     : Plan: review-boundaries | Scorecard: Privileged access |
+//               NIST CSF 2.0: PR.AA-05, PR.IR-01 | NSM: 2.2.4, 2.6
+// LIMITATIONS : Sees only devices with the Defender for Endpoint sensor. Remote access to HMIs, controllers
+//               and appliances without the sensor is invisible. Services moved to other ports are missed
+//               unless you add them to vendorPorts. Vendor tools that connect out to a cloud relay make no
+//               inbound connection and are not found by this query. The query does not filter on ActionType,
+//               because the inbound action names are not documented on the table page: expect some rows that
+//               are not completed sessions. IPv6 sources are shown but are never treated as allowed or as in
+//               the zone. Jump host addresses come from DeviceNetworkInfo in the same period.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicenetworkevents-table (retrieved 2026-12-07) - table schema, LocalIPType and RemoteIPType values
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicenetworkinfo-table (retrieved 2026-12-07) - table schema, IPAddresses
+//   - https://learn.microsoft.com/azure/sentinel/transition-advanced-hunting-tables (retrieved 2026-12-06) - IPAddresses is a string: parse with todynamic(tostring()), then IPAddress per element
+//   - https://learn.microsoft.com/en-us/kusto/query/ipv4-is-in-any-range-function (retrieved 2026-12-06) - ipv4_is_in_any_range() with a dynamic array of ranges
+//   - https://learn.microsoft.com/en-us/kusto/query/ipv4-is-private-function (retrieved 2026-12-06) - ipv4_is_private()
+//   - https://learn.microsoft.com/windows-server/remote/remote-desktop-services/remotepc/change-listening-port (retrieved 2026-12-07) - Remote Desktop listens on port 3389 by default
+//   - https://learn.microsoft.com/windows/win32/winrm/installation-and-configuration-for-windows-remote-management (retrieved 2026-12-07) - WinRM 2.0 default ports 5985 and 5986
+//   - https://www.iana.org/assignments/service-names-port-numbers (retrieved 2026-12-06) - service names for ports 22, 23, 3389, 5900, 5985 and 5986
+//   - https://nsm.no/advice-and-guidance/publications/nsm-ict-security-principles (retrieved 2026-12-06) - NSM ICT Security Principles 2.1, measure 2.2.4 and principle 2.6
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;                 // how far back to look
+let jumpHosts = dynamic([]);        // jump host DeviceName values, for example dynamic(["jump01.example.com"])
+let zoneRanges = dynamic([]);       // IPv4 ranges of the zone, for example dynamic(["192.0.2.0/24"])
+let allowedSources = dynamic([]);   // IPv4 ranges that may reach the jump hosts, for example dynamic(["198.51.100.0/24"])
+let vendorPorts = dynamic([]);      // other inbound remote access ports in use, for example dynamic([12345])
+let remoteAccessPorts = datatable(Port:int, Service:string, Description:string)
+[
+    22, "ssh", "The Secure Shell (SSH) Protocol",
+    23, "telnet", "Telnet",
+    3389, "ms-wbt-server", "MS WBT Server",
+    5900, "rfb", "Remote Framebuffer",
+    5985, "wsman", "WBEM WS-Management HTTP",
+    5986, "wsmans", "WBEM WS-Management HTTP over TLS/SSL"
+];
+let remoteAccessPortNumbers = remoteAccessPorts | distinct Port;
+let jumpHostAddresses = toscalar(
+    DeviceNetworkInfo
+    | where Timestamp > ago(lookback)
+    | where DeviceName in~ (jumpHosts)
+    | extend IPs = todynamic(tostring(IPAddresses))
+    | mv-expand IPs
+    | extend IPAddress = tostring(IPs.IPAddress)
+    | where isnotempty(IPAddress)
+    | summarize make_set(IPAddress));
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where LocalPort in (remoteAccessPortNumbers) or LocalPort in (vendorPorts)
+| where isnotempty(RemoteIP) and RemoteIP !in ("0.0.0.0", "::") and RemoteIPType != "Loopback"
+// IPv4 addresses mapped into IPv6 (type FourToSixMapping) are shown as plain IPv4.
+| extend SourceIP = iff(RemoteIP startswith "::ffff:", substring(RemoteIP, 7), RemoteIP),
+         DeviceIP = iff(LocalIP startswith "::ffff:", substring(LocalIP, 7), LocalIP)
+| extend IsJumpHost = DeviceName in~ (jumpHosts),
+         InZone = array_length(zoneRanges) > 0 and coalesce(ipv4_is_in_any_range(DeviceIP, zoneRanges), false)
+| where IsJumpHost or InZone
+| summarize Connections = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp),
+            ActionTypes = make_set(ActionType, 10), Processes = make_set(InitiatingProcessFileName, 5)
+            by DeviceId, DeviceName, DeviceIP, LocalPort, SourceIP, RemoteIPType, IsJumpHost, InZone
+| extend IsPublicSource = RemoteIPType == "Public"
+                          or (RemoteIPType == "FourToSixMapping" and not(coalesce(ipv4_is_private(SourceIP), true))),
+         SourceAllowed = array_length(allowedSources) > 0 and coalesce(ipv4_is_in_any_range(SourceIP, allowedSources), false),
+         SourceIsJumpHost = SourceIP in (jumpHostAddresses)
+| join kind=leftouter remoteAccessPorts on $left.LocalPort == $right.Port
+| extend Service = iff(isempty(Service), "vendorPorts", Service)
+| extend Priority = case(
+        IsJumpHost and IsPublicSource, 1,
+        IsJumpHost and array_length(allowedSources) == 0, 4,
+        IsJumpHost and not(SourceAllowed), 2,
+        IsJumpHost, 5,
+        SourceIsJumpHost, 5,
+        3)
+| extend Assessment = case(
+        Priority == 1, "Jump host reached from a public address",
+        Priority == 2, "Jump host reached from a source outside allowedSources",
+        Priority == 3, "Zone device reached directly, not from a jump host",
+        Priority == 4, "Jump host reached, allowedSources not set",
+        IsJumpHost, "Jump host reached from an allowed source",
+        "Zone device reached from a jump host")
+| project Priority, Assessment, DeviceName, DeviceIP, LocalPort, Service, SourceIP, RemoteIPType, Connections,
+          FirstSeen, LastSeen, ActionTypes, Processes, IsJumpHost, InZone, DeviceId
+| order by Priority asc, Connections desc

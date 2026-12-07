@@ -1,0 +1,93 @@
+// TITLE       : Key vaults and managed HSMs: purge protection, soft delete, permission model and network access
+// ID          : CLD-ARG-05
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which key vaults and managed HSMs can be purged before their retention period ends, still use
+//               access policies, or accept traffic from all networks?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Key vaults hold the keys, secrets and certificates that other services depend on. Purge
+//               protection is optional and off by default; without it, a deleted vault or object can be purged
+//               before the retention period ends, and it cannot be restored. Microsoft describes the legacy
+//               access policy model as having known security weaknesses and no support for Privileged Identity
+//               Management, and recommends Azure RBAC, Private Link and the Key Vault firewall. Microsoft cloud
+//               security benchmark DP-6 asks for a secure key management process. NSM ICT Security Principles
+//               2.7.1 asks for a crypto strategy and 2.9 for the capability to restore data.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-key-vault-protection-and-network.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters.
+// HOW TO READ : One row per key vault or managed HSM, most findings first. An empty value means the property
+//               is not in the resource record. Findings is a list separated by semicolons:
+//               PURGE_PROTECTION_OFF - EnablePurgeProtection is not true.
+//               SOFT_DELETE_OFF - key vault with EnableSoftDelete false. New vaults get soft delete by default
+//               and it cannot be turned off again, so this marks an old vault. An empty value is not flagged,
+//               because the template reference says that a vault created without the value gets soft delete;
+//               the SoftDelete column shows such vaults.
+//               ACCESS_POLICY_MODEL - key vault with EnableRbacAuthorization not true. An empty value comes
+//               from a vault created with an API version before 2026-02-01, and such a vault uses access
+//               policies. Vaults created with API version 2026-02-01 or later default to Azure RBAC.
+//               OPEN_TO_ALL_NETWORKS - public network access is not Disabled and the firewall default action
+//               is Allow or not set. The Microsoft sample query for vaults that allow public network access
+//               tests only the firewall default action; this query also leaves out vaults with public network
+//               access Disabled.
+//               RbacAuthorization shows n/a for managed HSMs, which use their own local role model.
+// NEXT STEP   : Give every vault with findings an owner and a date. Turn on purge protection (it cannot be
+//               turned off again, so agree on it with the owner first). Plan the move from access policies to
+//               Azure RBAC per vault, together with the applications that use it. Restrict network access with
+//               the firewall or a private endpoint (check coverage with CLD-ARG-08). Then list what each vault
+//               holds and when it expires with Get-KeyVaultObjectExpiry.ps1 (CLD-PS-01). Keep the CSV as
+//               evidence for "Begin a cryptographic inventory".
+// MAPS TO     : Plan: inventory-cryptography, map-exposure | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.DS-01, PR.AA-05, PR.IR-01 | NSM: 2.6, 2.7.1, 2.9
+// LIMITATIONS : Shows the vault configuration only, not the keys, secrets and certificates in it, the access
+//               policies or role assignments, or the firewall IP and virtual network rules. A vault that allows
+//               all networks still requires authentication. Soft-deleted vaults are not in the result. Shows
+//               only subscriptions the signed-in account can read. Values may lag a recent change. The
+//               template reference still says that a vault created without enableRbacAuthorization gets false,
+//               while the Key Vault page on the default access model says that vaults created with API version
+//               2026-02-01 or later default to Azure RBAC. The query reads the value stored on each vault, so
+//               the conflict does not change the result.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.keyvault/vaults (retrieved 2026-12-06) - enableSoftDelete, softDeleteRetentionInDays, enablePurgeProtection, enableRbacAuthorization (null means false), publicNetworkAccess, networkAcls.defaultAction, networkAcls.bypass, sku.name
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.keyvault/managedhsms (retrieved 2026-12-06) - publicNetworkAccess, enablePurgeProtection, enableSoftDelete, networkAcls.defaultAction
+//   - https://learn.microsoft.com/azure/templates/microsoft.keyvault/vaults#property-values (retrieved 2026-12-07) - enableSoftDelete is set to true when not given at creation; enableRbacAuthorization described as false when null
+//   - https://learn.microsoft.com/azure/key-vault/general/access-control-default (retrieved 2026-12-07) - vaults created with API version 2026-02-01 or later default to Azure RBAC; vaults with a null value from older API versions use access policies
+//   - https://learn.microsoft.com/azure/key-vault/resource-graph-samples (retrieved 2026-12-07) - sample for vaults that allow public network access, which tests only networkAcls.defaultAction; properties.sku.name
+//   - https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview (retrieved 2026-12-06) - soft delete on by default and permanent; purge protection optional and off by default
+//   - https://learn.microsoft.com/en-us/azure/key-vault/general/secure-key-vault (retrieved 2026-12-06) - legacy access policies, Private Link, Key Vault firewall
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - supported operators in Resource Graph
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+//   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-data-protection (retrieved 2026-12-06) - DP-6 Use a secure key management process
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type in~ ('microsoft.keyvault/vaults', 'microsoft.keyvault/managedhsms')
+| extend Kind = iff(type =~ 'microsoft.keyvault/vaults', 'Key vault', 'Managed HSM')
+| extend SoftDelete = tostring(properties.enableSoftDelete),
+         RetentionDays = tostring(properties.softDeleteRetentionInDays),
+         PurgeProtection = tostring(properties.enablePurgeProtection),
+         RbacAuthorization = iff(Kind == 'Key vault', tostring(properties.enableRbacAuthorization), 'n/a'),
+         PublicNetworkAccess = tostring(properties.publicNetworkAccess),
+         FirewallDefaultAction = tostring(properties.networkAcls.defaultAction),
+         FirewallBypass = tostring(properties.networkAcls.bypass),
+         Sku = iff(Kind == 'Key vault', tostring(properties.sku.name), '')
+// Each check is 1 when it is a finding.
+| extend NoPurgeProtection = iff(PurgeProtection !~ 'true', 1, 0)
+| extend NoSoftDelete = iff(Kind == 'Key vault' and SoftDelete =~ 'false', 1, 0)
+| extend AccessPolicies = iff(Kind == 'Key vault' and RbacAuthorization !~ 'true', 1, 0)
+| extend OpenToAll = iff(PublicNetworkAccess !~ 'Disabled'
+                         and (FirewallDefaultAction =~ 'Allow' or isempty(FirewallDefaultAction)), 1, 0)
+| extend FindingCount = NoPurgeProtection + NoSoftDelete + AccessPolicies + OpenToAll
+| extend Findings = strcat(
+    iff(NoPurgeProtection == 1, 'PURGE_PROTECTION_OFF;', ''),
+    iff(NoSoftDelete == 1, 'SOFT_DELETE_OFF;', ''),
+    iff(AccessPolicies == 1, 'ACCESS_POLICY_MODEL;', ''),
+    iff(OpenToAll == 1, 'OPEN_TO_ALL_NETWORKS;', ''))
+| project Vault = name, Kind, ResourceGroup = resourceGroup, SubscriptionId = subscriptionId,
+          Location = location, Sku, SoftDelete, RetentionDays, PurgeProtection, RbacAuthorization,
+          PublicNetworkAccess, FirewallDefaultAction, FirewallBypass, FindingCount, Findings, id
+| order by FindingCount desc, id asc

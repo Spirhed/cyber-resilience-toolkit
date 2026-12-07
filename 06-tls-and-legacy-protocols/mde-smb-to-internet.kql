@@ -1,0 +1,58 @@
+// TITLE       : Outbound SMB (TCP 445 and 139) to public IP addresses, per device
+// ID          : TLS-MDE-05
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : Which devices try to reach SMB services on the internet, which addresses do they try, and which processes start the connections?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceNetworkEvents
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint. A role that can run advanced hunting
+//               queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Microsoft recommends blocking TCP port 445 outbound to the internet, and says it is rarely
+//               needed except for public cloud services such as Azure Files and Office 365. Attackers trick
+//               clients into sending NTLM requests to malicious servers, which enables brute force,
+//               cracking and pass-the-hash attacks. Laptops used at home are not behind the corporate
+//               firewall, so the device itself is the place to see these attempts. NSM measure 2.4.1 asks
+//               for access control on as many network ports as possible, and 2.2.3 for a network segmented
+//               in line with the risk profile.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./06-tls-and-legacy-protocols/mde-smb-to-internet.kql
+// PARAMETERS  : lookback - how far back to look. Default 14 days.
+//               smbPorts - the SMB ports to look for. Default 445 (SMB) and 139 (NetBIOS session service).
+// HOW TO READ : One row per device, remote address, port and process. Rows counts events, not sessions.
+//               Actions lists the recorded ActionType values; look them up in the in-portal schema
+//               reference. RemoteUrl, when present, names the destination: storage endpoints of Azure Files
+//               are a legitimate use, but check that they are yours. Any other public destination is a
+//               finding. Look first at rows where the process is a browser, mail client or Office
+//               application: Microsoft warns of phishing that sends users to malicious servers to harvest
+//               credentials.
+// NEXT STEP   : Block TCP 445 and 139 outbound to the internet at the edge firewall, and on laptops with
+//               outbound Windows Firewall rules for public networks, keeping exceptions only for the Azure
+//               Files endpoints you use. Ask the owner of each remaining process why it connects. Consider
+//               SMB client NTLM blocking where clients support it. Keep the result as evidence for the plan
+//               tasks "Map all internet-exposed infrastructure" and "Review segmentation, administrative
+//               access and lateral movement risk".
+// MAPS TO     : Plan: map-exposure, review-boundaries | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.IR-01, DE.CM-01 | NSM: 2.2.3, 2.4.1
+// LIMITATIONS : Covers onboarded devices only. SMB over QUIC uses UDP port 443 and is not covered. A row
+//               does not prove that data left the network: a firewall further out may have blocked the
+//               connection. RemoteIPType is Defender's classification of the address. Learn does not list
+//               the ActionType values in the reference page (they are in the in-portal schema reference),
+//               so the query does not filter on them.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicenetworkevents-table (retrieved 2026-12-06) - table schema, RemotePort, RemoteIPType values, RemoteUrl
+//   - https://learn.microsoft.com/en-us/windows-server/storage/file-server/smb-secure-traffic (retrieved 2026-12-07) - block outbound TCP 445 to the internet; Azure Files exception; outbound rules for public networks; SMB over QUIC on UDP 443
+//   - https://learn.microsoft.com/en-us/windows-server/storage/file-server/smb-ntlm-blocking (retrieved 2026-12-07) - clients tricked into sending NTLM requests to malicious servers; SMB client NTLM blocking
+//   - https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/service-overview-and-network-port-requirements (retrieved 2026-12-07) - SMB on TCP 445, NetBIOS session service on TCP 139
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;                    // how far back to look
+let smbPorts = dynamic([445, 139]);    // SMB and NetBIOS session service ports
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemotePort in (smbPorts) and RemoteIPType == "Public"
+| summarize Rows = count(), Actions = make_set(ActionType), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+            by DeviceName, RemoteIP, RemoteUrl, RemotePort, InitiatingProcessFileName
+| project DeviceName, RemoteIP, RemoteUrl, RemotePort, InitiatingProcessFileName, Rows, Actions, FirstSeen,
+          LastSeen
+| order by Rows desc

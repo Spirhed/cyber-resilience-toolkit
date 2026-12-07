@@ -1,0 +1,58 @@
+// TITLE       : Storage accounts and Azure SQL logical servers with a minimum TLS version below 1.2 or not set
+// ID          : TLS-ARG-01
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : Which storage accounts and Azure SQL logical servers allow TLS versions below 1.2, or have no minimum TLS version set?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : resources (microsoft.storage/storageaccounts, microsoft.sql/servers)
+// PREREQS     : Reader on the subscriptions or management groups in scope. For the runner, Az.Accounts and
+//               Az.ResourceGraph and a signed-in Az context (Connect-AzAccount).
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : The minimum TLS version decides the oldest protocol a client can use to reach the service.
+//               Microsoft describes TLS 1.0 and 1.1 as outdated and recommends a minimum of TLS 1.2 after
+//               testing. NSM measures 2.7.2 and 2.7.4 ask for recommended algorithms and for encryption of
+//               confidential data in transit. The setting is a single property that Resource Graph can read
+//               across all subscriptions at once.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./06-tls-and-legacy-protocols/arg-minimum-tls-version.kql
+//               -UseTenantScope
+// PARAMETERS  : None as let statements. The values that count as below 1.2 are written in the Finding line.
+// HOW TO READ : One row per resource that is not set to TLS 1.2 or higher. MinimumTls is the raw value:
+//               storage accounts use TLS1_0, TLS1_1 or TLS1_2 (minimumTlsVersion), Azure SQL logical
+//               servers use None, 1.0, 1.1, 1.2 or 1.3 (minimalTlsVersion). Finding is "Below TLS 1.2" for
+//               1.0 and 1.1, and "Not set" when the property is empty or None. Microsoft's migration page
+//               gives 3 February 2026 as the date when Azure Blob Storage stops supporting TLS 1.0 and 1.1
+//               for all storage accounts, and Microsoft has retired TLS 1.0 and 1.1 in Azure SQL. A row
+//               therefore shows a setting that does not match what the platform enforces: configuration
+//               hygiene and Azure Policy compliance. "Not set" on a storage account is what PowerShell,
+//               Azure CLI and ARM templates leave when they do not set the property.
+// NEXT STEP   : Ask the owner of each resource which clients connect to it and test them with TLS 1.2,
+//               then set the minimum to TLS 1.2 (TLS1_2 or 1.2). Assign an Azure Policy that audits or
+//               enforces the minimum so new resources stay compliant. For other services (App Service,
+//               Key Vault, Cosmos DB, Event Hubs and more), use the platform review in
+//               ../09-cloud-platform-services/. Keep the result as evidence for the plan tasks "Map all
+//               internet-exposed infrastructure" and "Begin a cryptographic inventory and PQC risk
+//               assessment".
+// MAPS TO     : Plan: map-exposure, inventory-cryptography | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.DS-02, PR.PS-01 | NSM: 2.7.2, 2.7.4
+// LIMITATIONS : Covers two resource types only. Shows the configured minimum, not the TLS versions clients
+//               actually use. Values outside the documented lists are shown as OK. Shows only what Azure last
+//               recorded, for the subscriptions your account can read.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-minimum-version (retrieved 2026-12-06) - minimumTlsVersion values TLS1_0, TLS1_1, TLS1_2, Resource Graph query, Azure Policy to audit and enforce
+//   - https://learn.microsoft.com/azure/storage/common/transport-layer-security-configure-migrate-to-tls2 (retrieved 2026-12-07) - Azure Blob Storage stops supporting TLS 1.0 and 1.1 on 3 February 2026, for all accounts
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.sql/servers (retrieved 2026-12-06) - minimalTlsVersion values None, 1.0, 1.1, 1.2, 1.3
+//   - https://learn.microsoft.com/en-us/azure/azure-sql/database/connectivity-settings (retrieved 2026-12-06) - TLS 1.0 and 1.1 retired in Azure SQL, default allows TLS 1.2 and above, minimum TLS 1.2 recommended
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - supported operators and functions
+// VALIDATION  : schema-checked 2026-12-07
+
+resources
+| where type =~ 'microsoft.storage/storageaccounts' or type =~ 'microsoft.sql/servers'
+| extend MinimumTls = iff(type =~ 'microsoft.storage/storageaccounts', tostring(properties.minimumTlsVersion),
+                          tostring(properties.minimalTlsVersion))
+// Values that count as below TLS 1.2: TLS1_0 and TLS1_1 (storage), 1.0 and 1.1 (SQL).
+| extend Finding = iff(MinimumTls in ('TLS1_0', 'TLS1_1', '1.0', '1.1'), 'Below TLS 1.2',
+                   iff(isempty(MinimumTls) or MinimumTls =~ 'None', 'Not set', 'OK'))
+| where Finding != 'OK'
+| project name, type, MinimumTls, Finding, resourceGroup, subscriptionId, location, id
+| order by Finding asc, type asc, name asc

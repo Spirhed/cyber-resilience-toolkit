@@ -1,0 +1,62 @@
+// TITLE       : Azure Arc-enabled servers that are not connected, with days since the status changed
+// ID          : INV-ARG-02
+// CATEGORY    : 01-inventory-and-agent-coverage
+// QUESTION    : Which Arc-enabled servers has Azure lost contact with, and for how long?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources (microsoft.hybridcompute/machines)
+// PREREQS     : Reader on the subscriptions or management groups in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : The Connected Machine agent sends a heartbeat every five minutes. Azure marks the machine
+//               Disconnected when heartbeats stop, and after 45 days disconnected the status may change to
+//               Expired (Azure Arc documentation). While a server is disconnected, policy, extensions and
+//               monitoring that depend on Arc do not reach it, even though it still looks managed in the
+//               portal. Azure Advisor rates 30 to 44 days disconnected as medium impact and 45 days or
+//               more, or Expired, as high impact. NSM 3.2.5 asks the organisation to verify that
+//               monitoring works as intended; a disconnected agent is a known gap in that monitoring.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./01-inventory-and-agent-coverage/arg-arc-machines-disconnected.kql
+//               -UseTenantScope -OutputFolder ./out
+// PARAMETERS  : None. The day limits (30 and 45) follow the Azure Advisor tiers and are written in the
+//               case() expression.
+// HOW TO READ : One row per Arc machine whose Status is not Connected (Disconnected, Error,
+//               AwaitingConnection, Expired). DaysSinceStatusChange counts whole days since
+//               LastStatusChange. Band groups the rows: Expired, 45 days or more, 30 to 44 days, Under 30
+//               days, or Unknown when Azure has no status change time. Every row is a finding. Rows under
+//               30 days may be servers that are switched off for a reason; ask before acting.
+// NEXT STEP   : Send the list to the server owners. For each server, decide within two weeks: reconnect the
+//               agent (see the troubleshooting page in SOURCES), or confirm that the server is retired and
+//               remove the Arc resource under the normal change process. Until reconnected, treat the
+//               server as unmanaged in the INV-PS-02 comparison. The result feeds plan tasks
+//               agree-authority and validate-security.
+// MAPS TO     : Plan: agree-authority, validate-security | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-01, DE.CM-09 | NSM: 1.2.3, 3.2.5
+// LIMITATIONS : Status and dates are what Azure last recorded. The query cannot tell a server that is
+//               switched off from one that has lost its network path or has a broken agent. Servers never
+//               onboarded to Arc are not here. Day counts use the time of the query, in UTC.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-arc/servers/overview#agent-status (retrieved 2026-12-06) - heartbeat interval, Disconnected and Expired states
+//   - https://learn.microsoft.com/azure/azure-arc/servers/resolve-azure-advisor-recommendations (retrieved 2026-12-06) - Advisor impact for 30 to 44 days, 45 days or more, and Expired
+//   - https://learn.microsoft.com/azure/azure-arc/servers/troubleshoot-connectivity (retrieved 2026-12-06) - how to troubleshoot a disconnected agent
+//   - https://learn.microsoft.com/en-us/rest/api/hybridcompute/machines/get (retrieved 2026-12-06) - properties status (Connected, Disconnected, Error, AwaitingConnection) and lastStatusChange
+//   - https://learn.microsoft.com/sql/sql-server/azure-arc/troubleshoot-extension?view=sql-server-ver17#identify-extensions-missing-updates (retrieved 2026-12-06) - datetime_diff and now() in a Resource Graph query
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - supported operators and functions
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.hybridcompute/machines'
+| extend Status = tostring(properties.status)
+| where tolower(Status) != 'connected'
+| extend ComputerName = tostring(properties.osProfile.computerName),
+         LastStatusChange = todatetime(properties.lastStatusChange),
+         AgentVersion = tostring(properties.agentVersion),
+         OSName = tostring(properties.osName)
+| extend DaysSinceStatusChange = datetime_diff('day', now(), LastStatusChange)
+| extend Band = case(tolower(Status) == 'expired', 'Expired',
+                     isnull(LastStatusChange), 'Unknown',
+                     DaysSinceStatusChange >= 45, '45 days or more',
+                     DaysSinceStatusChange >= 30, '30 to 44 days',
+                     'Under 30 days')
+| project id, ComputerName, Status, Band, DaysSinceStatusChange, LastStatusChange, AgentVersion, OSName,
+          ResourceName = name, subscriptionId, resourceGroup
+| order by DaysSinceStatusChange desc, id asc

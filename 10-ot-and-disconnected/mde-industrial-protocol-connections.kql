@@ -1,0 +1,129 @@
+// TITLE       : Connections from onboarded devices to industrial protocol ports, by source and destination
+// ID          : OTL-MDE-03
+// CATEGORY    : 10-ot-and-disconnected
+// QUESTION    : Which onboarded devices connect to industrial protocol ports such as Modbus, DNP3, EtherNet/IP, BACnet and OPC UA, and which of them are not known OT clients?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceNetworkEvents, DeviceInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint on the IT side, in the OT DMZ or on
+//               engineering workstations and historians. A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : The devices that talk industrial protocols to controllers are the real boundary of the OT
+//               zone: engineering workstations, historians, OPC servers and remote access hosts. A
+//               connection to an industrial port from any other device is either an undocumented
+//               dependency or a path that should not exist. NSM ICT Security Principles 2.2.4 and 2.5 ask
+//               that the most critical subnets are isolated and that data flows are controlled. You can
+//               only control the flows you know about.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Set knownOtClients first. Paste the query below
+//               the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./10-ot-and-disconnected/mde-industrial-protocol-connections.kql
+// PARAMETERS  : lookback        - how far back to look. Default 14 days.
+//               deviceAge       - how recent the device record must be for the enrichment. Default 7 days.
+//               actionTypes     - ActionType values to include. Default ConnectionSuccess.
+//               knownOtClients  - device names (FQDN, as in DeviceName) that are expected to talk to OT,
+//                                 such as engineering workstations and historians. Default empty.
+//               industrialPorts - the port list. It is the same list as reference/ot-protocol-ports.csv.
+// HOW TO READ : One row per source device, destination address and destination port. IndustrialProtocol
+//               and UsedFor are the IANA service names and descriptions registered for the port. A match
+//               on the port does not prove that the protocol was used: it shows that something connected
+//               to a port that industrial equipment uses. KnownClient false is a finding: either the device
+//               is missing from the list of OT clients, or it has a path into OT that nobody designed.
+//               Processes and Accounts show what made the connection.
+// NEXT STEP   : Confirm every KnownClient false row with the OT owner. Write each confirmed flow into the
+//               zone and conduit documentation with source, destination, port and owner. Block or remove
+//               the rest at the boundary firewall. Feed the result into the plan task "Review segmentation,
+//               administrative access and lateral movement risk", and re-run the query after the change
+//               to show that the unexpected rows are gone.
+// MAPS TO     : Plan: review-boundaries, review-dependencies | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: PR.IR-01, DE.CM-01 | NSM: 2.2.4, 2.5
+// LIMITATIONS : Sees only connections made by onboarded devices. Traffic between controllers, field devices
+//               and systems without the sensor is invisible; use an OT network sensor for that. The match
+//               is on the destination port only, so other services on the same ports give false positives
+//               (port 102 is the generic ISO-TSAP port, for example). Services moved to other ports are
+//               missed. Inbound connections to onboarded devices that serve an industrial protocol are not
+//               included. An empty result does not mean that no device talks to OT.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicenetworkevents-table (retrieved 2026-12-07) - table schema, RemoteIPType values
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-07) - table schema
+//   - https://learn.microsoft.com/defender-endpoint/investigate-behind-proxy (retrieved 2026-12-06) - ActionType ConnectionSuccess
+//   - https://learn.microsoft.com/kusto/query/make-set-aggregation-function (retrieved 2026-12-07) - make_set()
+//   - https://learn.microsoft.com/kusto/query/make-set-if-aggregation-function (retrieved 2026-12-07) - make_set_if()
+//   - https://www.iana.org/assignments/service-names-port-numbers (retrieved 2026-12-06) - service names and port numbers, one search per port as listed in reference/ot-protocol-ports.csv
+//   - https://nsm.no/advice-and-guidance/publications/nsm-ict-security-principles (retrieved 2026-12-06) - NSM ICT Security Principles 2.1, measure 2.2.4 and principle 2.5
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;                                  // how far back to look
+let deviceAge = 7d;                                  // how recent the device record must be for the enrichment
+let actionTypes = dynamic(["ConnectionSuccess"]);    // ActionType values to include
+let knownOtClients = dynamic([]);                    // expected OT clients, for example dynamic(["ews01.example.com", "hist01.example.com"])
+// Same rows as reference/ot-protocol-ports.csv (IANA service name and port number registry).
+let industrialPorts = datatable(Port:int, Transport:string, Protocol:string, UsedFor:string)
+[
+    502, "tcp", "mbap", "Modbus Application Protocol",
+    502, "udp", "mbap", "Modbus Application Protocol",
+    802, "tcp", "mbap-s", "Modbus Application Protocol Secure",
+    802, "udp", "mbap-s", "Modbus Application Protocol Secure",
+    102, "tcp", "iso-tsap", "ISO-TSAP Class 0",
+    102, "udp", "iso-tsap", "ISO-TSAP Class 0",
+    20000, "tcp", "dnp", "DNP",
+    20000, "udp", "dnp", "DNP",
+    19999, "tcp", "dnp-sec", "Distributed Network Protocol - Secure",
+    19999, "udp", "dnp-sec", "Distributed Network Protocol - Secure",
+    44818, "tcp", "EtherNet-IP-2", "EtherNet/IP messaging",
+    44818, "udp", "EtherNet-IP-2", "EtherNet/IP messaging",
+    2222, "tcp", "EtherNet-IP-1", "EtherNet/IP I/O",
+    2222, "udp", "EtherNet-IP-1", "EtherNet/IP I/O",
+    47808, "tcp", "bacnet", "Building Automation and Control Networks",
+    47808, "udp", "bacnet", "Building Automation and Control Networks",
+    4840, "tcp", "opcua-tcp", "OPC UA Connection Protocol",
+    4840, "udp", "opcua-udp", "OPC UA Multicast Datagram Protocol",
+    4843, "tcp", "opcua-tls", "OPC UA TCP Protocol over TLS/SSL",
+    4843, "udp", "opcua-tls", "OPC UA TCP Protocol over TLS/SSL",
+    2404, "tcp", "iec-104", "IEC 60870-5-104 process control over IP",
+    2404, "udp", "iec-104", "IEC 60870-5-104 process control over IP",
+    19998, "tcp", "iec-104-sec", "IEC 60870-5-104 process control - secure",
+    5094, "tcp", "hart-ip", "HART-IP",
+    5094, "udp", "hart-ip", "HART-IP",
+    34962, "tcp", "profinet-rt", "PROFInet RT Unicast",
+    34962, "udp", "profinet-rt", "PROFInet RT Unicast",
+    34963, "tcp", "profinet-rtm", "PROFInet RT Multicast",
+    34963, "udp", "profinet-rtm", "PROFInet RT Multicast",
+    34964, "tcp", "profinet-cm", "PROFInet Context Manager",
+    34964, "udp", "profinet-cm", "PROFInet Context Manager",
+    1089, "tcp", "ff-annunc", "FF Annunciation",
+    1089, "udp", "ff-annunc", "FF Annunciation",
+    1090, "tcp", "ff-fms", "FF Fieldbus Message Specification",
+    1090, "udp", "ff-fms", "FF Fieldbus Message Specification",
+    1091, "tcp", "ff-sm", "FF System Management",
+    1091, "udp", "ff-sm", "FF System Management",
+    34980, "tcp", "ethercat", "EtherCAT Port",
+    34980, "udp", "ethercat", "EtherCAT Port"
+];
+let industrialPortNumbers = industrialPorts | distinct Port;
+// One row per port. A port can have different service names for TCP and UDP (4840, for example).
+let portLookup =
+    industrialPorts
+    | summarize IndustrialProtocol = make_set(Protocol), UsedFor = make_set(UsedFor) by Port;
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(deviceAge)
+    | summarize arg_max(Timestamp, OSPlatform, MachineGroup, DeviceCategory) by DeviceId;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where ActionType in (actionTypes)
+| where RemotePort in (industrialPortNumbers)
+| where RemoteIPType != "Loopback"
+// IPv4 addresses mapped into IPv6 (RemoteIPType FourToSixMapping) are shown as plain IPv4.
+| extend RemoteIP = iff(RemoteIP startswith "::ffff:", substring(RemoteIP, 7), RemoteIP)
+| summarize Connections = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp),
+            Transports = make_set(Protocol, 5), Processes = make_set(InitiatingProcessFileName, 10),
+            Accounts = make_set(InitiatingProcessAccountName, 10), LocalIPs = make_set(LocalIP, 5),
+            RemoteUrls = make_set_if(RemoteUrl, isnotempty(RemoteUrl), 5)
+            by DeviceId, DeviceName, RemoteIP, RemotePort
+| join kind=inner portLookup on $left.RemotePort == $right.Port
+| join kind=leftouter latestDevice on DeviceId
+| extend KnownClient = DeviceName in~ (knownOtClients)
+| project KnownClient, DeviceName, OSPlatform, DeviceCategory, MachineGroup, LocalIPs, RemoteIP, RemotePort,
+          IndustrialProtocol, UsedFor, Transports, Connections, FirstSeen, LastSeen, Processes, Accounts,
+          RemoteUrls, DeviceId
+| order by KnownClient asc, Connections desc

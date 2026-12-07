@@ -1,0 +1,153 @@
+// TITLE       : Key, SAS and password authentication across 18 platform service types
+// ID          : CLD-ARG-11
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which platform services still accept access keys, shared access signatures or local passwords
+//               next to Microsoft Entra ID?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Access keys, shared access signature (SAS) keys and local passwords are shared secrets: anyone
+//               who holds one can call the service, and the service cannot tell one holder from another.
+//               Microsoft Entra ID gives each caller, including the managed identities of applications and AI
+//               agents, its own identity that can be granted a role and removed. Each of the 18 service types
+//               in this query has a setting that turns key or password authentication off. Microsoft cloud security benchmark IM-1
+//               asks for a central identity and authentication system and IM-8 for restricting the exposure of
+//               credentials and secrets. NIST CSF 2.0 PR.AA-01 asks that identities and credentials for
+//               services are managed, and NSM ICT Security Principles 2.6 asks for control of identities and
+//               access rights.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-local-authentication-summary.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters.
+// HOW TO READ : One row per resource, most findings first. Setting is the property that controls key or
+//               password authentication for the type, and Value its raw value. For disableLocalAuth,
+//               disableAccessKeyAuthentication and administrators.azureADOnlyAuthentication, true means keys or
+//               passwords are off. For allowSharedKeyAccess (Storage) and adminUserEnabled (Container
+//               Registry), true means they are on. For authConfig.passwordAuth (PostgreSQL), Enabled means on.
+//               KeyOrPasswordAuth translates this to Enabled, Disabled, Enabled (default) or Disabled (default)
+//               where Microsoft documents the default for an empty value, or Not set. For SQL servers and
+//               managed instances, Not set usually means SQL authentication is on: Microsoft Entra-only
+//               authentication cannot be turned on until a Microsoft Entra admin is set. For IoT Hub,
+//               disableLocalAuth covers only SAS keys scoped to the hub; disableDeviceSAS and disableModuleSAS
+//               in Extra cover device and module keys. Extra shows related settings for some types. Findings
+//               is a list separated by semicolons:
+//               KEY_OR_PASSWORD_AUTH_ENABLED - KeyOrPasswordAuth is Enabled or Enabled (default).
+//               SETTING_NOT_SET - no value and no documented default. Check the resource in the portal.
+//               ANONYMOUS_PULL - Container Registry allows pulls from unauthenticated clients.
+//               ENTRA_AUTH_DISABLED - SignalR or Web PubSub with disableAadAuth true, or PostgreSQL with
+//               activeDirectoryAuth Disabled.
+// NEXT STEP   : For each resource with KEY_OR_PASSWORD_AUTH_ENABLED, find the clients that still use keys,
+//               SAS or passwords (the service logs show this), move them to Microsoft Entra ID with managed
+//               identities, and then turn local authentication off. Turn off anonymous pull unless a
+//               documented use needs it. Give each remaining key an owner and a rotation date. Keep the CSV as
+//               evidence for "Map AI services, MCP servers, APIs and integrations"; the share of services with
+//               local authentication off is a measure for the Agent accountability indicator.
+// MAPS TO     : Plan: map-ai, map-exposure | Scorecard: Agent accountability | NIST CSF 2.0: PR.AA-01,
+//               PR.AA-05 | NSM: 2.6, 2.3.3
+// LIMITATIONS : Shows whether keys or passwords are accepted, not whether anyone uses them. Settings on child
+//               resources are not covered, for example key access on Azure Managed Redis databases (that type
+//               is not listed in the Resource Graph resources table) or basic publishing credentials on App
+//               Service (see CLD-ARG-04). MySQL flexible servers and other types are not covered. Container
+//               Registry repository-scoped access tokens are another local authentication method and are not
+//               checked. Learn does not document whether Resource Graph returns properties.administrators for
+//               SQL, so check the Microsoft Entra-only setting of a server before you act on Not set. Shows
+//               only subscriptions the signed-in account can read. Values may lag a recent change.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.cognitiveservices/accounts (retrieved 2026-12-06) - disableLocalAuth
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.search/searchservices (retrieved 2026-12-06) - disableLocalAuth
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.appconfiguration/configurationstores (retrieved 2026-12-06) - disableLocalAuth disables all authentication methods other than Entra ID
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.servicebus/namespaces (retrieved 2026-12-06) - disableLocalAuth disables SAS authentication
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.eventhub/namespaces (retrieved 2026-12-06) - disableLocalAuth disables SAS authentication
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.eventgrid/topics (retrieved 2026-12-06) - disableLocalAuth, default false
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.eventgrid/domains (retrieved 2026-12-06) - disableLocalAuth, default false
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.devices/iothubs (retrieved 2026-12-06) - disableLocalAuth, disableDeviceSAS, disableModuleSAS
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.signalrservice/signalr (retrieved 2026-12-06) - disableLocalAuth, disableAadAuth
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.signalrservice/webpubsub (retrieved 2026-12-06) - disableLocalAuth, disableAadAuth
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.documentdb/databaseaccounts (retrieved 2026-12-06) - disableLocalAuth, disableKeyBasedMetadataWriteAccess
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.automation/automationaccounts (retrieved 2026-12-06) - disableLocalAuth blocks non-Entra requests
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.storage/storageaccounts (retrieved 2026-12-06) - allowSharedKeyAccess
+//   - https://learn.microsoft.com/en-us/azure/storage/common/shared-key-authorization-prevent (retrieved 2026-12-06) - Shared Key permitted when allowSharedKeyAccess is null or true
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.cache/redis (retrieved 2026-12-06) - disableAccessKeyAuthentication, default false
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.cache/redisenterprise/databases (retrieved 2026-12-06) - accessKeysAuthentication is set per database
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.containerregistry/registries (retrieved 2026-12-06) - adminUserEnabled, anonymousPullEnabled
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.dbforpostgresql/flexibleservers (retrieved 2026-12-06) - authConfig.passwordAuth, authConfig.activeDirectoryAuth
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.sql/servers (retrieved 2026-12-06) - administrators.azureADOnlyAuthentication
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.sql/managedinstances (retrieved 2026-12-06) - administrators.azureADOnlyAuthentication
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/reference/supported-tables-resources (retrieved 2026-12-06) - all 18 types in the resources table; redisenterprise/databases not listed
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+//   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-identity-management (retrieved 2026-12-06) - IM-1 and IM-8
+//   - https://learn.microsoft.com/azure/azure-sql/database/authentication-azure-ad-only-authentication?view=azuresql#remarks (retrieved 2026-12-07) - Microsoft Entra-only authentication cannot be enabled without a Microsoft Entra admin
+//   - https://learn.microsoft.com/azure/templates/microsoft.devices/2026-11-01/iothubs#property-values (retrieved 2026-12-07) - disableLocalAuth covers hub-scoped SAS keys; disableDeviceSAS and disableModuleSAS cover device and module keys
+//   - https://learn.microsoft.com/security/benchmark/azure/baselines/container-registry-security-baseline#privileged-access (retrieved 2026-12-07) - the registry admin user account is disabled by default
+//   - https://learn.microsoft.com/azure/container-registry/policy-reference (retrieved 2026-12-07) - admin user, repository scoped access tokens and anonymous pull are local authentication methods
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type in~ (
+    'microsoft.cognitiveservices/accounts', 'microsoft.search/searchservices',
+    'microsoft.appconfiguration/configurationstores', 'microsoft.servicebus/namespaces',
+    'microsoft.eventhub/namespaces', 'microsoft.eventgrid/topics', 'microsoft.eventgrid/domains',
+    'microsoft.devices/iothubs', 'microsoft.signalrservice/signalr', 'microsoft.signalrservice/webpubsub',
+    'microsoft.documentdb/databaseaccounts', 'microsoft.automation/automationaccounts',
+    'microsoft.storage/storageaccounts', 'microsoft.cache/redis', 'microsoft.containerregistry/registries',
+    'microsoft.dbforpostgresql/flexibleservers', 'microsoft.sql/servers', 'microsoft.sql/managedinstances')
+| extend Setting = case(
+    type =~ 'microsoft.storage/storageaccounts', 'allowSharedKeyAccess',
+    type =~ 'microsoft.cache/redis', 'disableAccessKeyAuthentication',
+    type =~ 'microsoft.containerregistry/registries', 'adminUserEnabled',
+    type =~ 'microsoft.dbforpostgresql/flexibleservers', 'authConfig.passwordAuth',
+    type in~ ('microsoft.sql/servers', 'microsoft.sql/managedinstances'), 'administrators.azureADOnlyAuthentication',
+    'disableLocalAuth')
+| extend Value = case(
+    Setting == 'allowSharedKeyAccess', tostring(properties.allowSharedKeyAccess),
+    Setting == 'disableAccessKeyAuthentication', tostring(properties.disableAccessKeyAuthentication),
+    Setting == 'adminUserEnabled', tostring(properties.adminUserEnabled),
+    Setting == 'authConfig.passwordAuth', tostring(properties.authConfig.passwordAuth),
+    Setting == 'administrators.azureADOnlyAuthentication', tostring(properties.administrators.azureADOnlyAuthentication),
+    tostring(properties.disableLocalAuth))
+// OnWhenTrue is 1 for the settings where true means key or password authentication is on.
+| extend OnWhenTrue = iff(Setting in ('allowSharedKeyAccess', 'adminUserEnabled'), 1, 0)
+| extend KeyOrPasswordAuth = case(
+    Setting == 'authConfig.passwordAuth' and Value =~ 'Enabled', 'Enabled',
+    Setting == 'authConfig.passwordAuth' and Value =~ 'Disabled', 'Disabled',
+    OnWhenTrue == 1 and Value =~ 'true', 'Enabled',
+    OnWhenTrue == 1 and Value =~ 'false', 'Disabled',
+    OnWhenTrue == 0 and Value =~ 'true', 'Disabled',
+    OnWhenTrue == 0 and Value =~ 'false', 'Enabled',
+    type in~ ('microsoft.storage/storageaccounts', 'microsoft.cache/redis', 'microsoft.eventgrid/topics',
+              'microsoft.eventgrid/domains'), 'Enabled (default)',
+    type =~ 'microsoft.containerregistry/registries', 'Disabled (default)',
+    'Not set')
+| extend Extra = case(
+    type =~ 'microsoft.containerregistry/registries',
+        strcat('anonymousPullEnabled=', tostring(properties.anonymousPullEnabled)),
+    type =~ 'microsoft.devices/iothubs',
+        strcat('disableDeviceSAS=', tostring(properties.disableDeviceSAS), '; disableModuleSAS=', tostring(properties.disableModuleSAS)),
+    type =~ 'microsoft.documentdb/databaseaccounts',
+        strcat('disableKeyBasedMetadataWriteAccess=', tostring(properties.disableKeyBasedMetadataWriteAccess)),
+    type in~ ('microsoft.signalrservice/signalr', 'microsoft.signalrservice/webpubsub'),
+        strcat('disableAadAuth=', tostring(properties.disableAadAuth)),
+    type =~ 'microsoft.dbforpostgresql/flexibleservers',
+        strcat('activeDirectoryAuth=', tostring(properties.authConfig.activeDirectoryAuth)),
+    '')
+// Each check is 1 when it is a finding.
+| extend KeyAuthOn = iff(KeyOrPasswordAuth in ('Enabled', 'Enabled (default)'), 1, 0)
+| extend NotSet = iff(KeyOrPasswordAuth == 'Not set', 1, 0)
+| extend AnonymousPull = iff(type =~ 'microsoft.containerregistry/registries'
+                             and tostring(properties.anonymousPullEnabled) =~ 'true', 1, 0)
+| extend EntraOff = iff((type in~ ('microsoft.signalrservice/signalr', 'microsoft.signalrservice/webpubsub')
+                         and tostring(properties.disableAadAuth) =~ 'true')
+                        or (type =~ 'microsoft.dbforpostgresql/flexibleservers'
+                            and tostring(properties.authConfig.activeDirectoryAuth) =~ 'Disabled'), 1, 0)
+| extend FindingCount = KeyAuthOn + NotSet + AnonymousPull + EntraOff
+| extend Findings = strcat(
+    iff(KeyAuthOn == 1, 'KEY_OR_PASSWORD_AUTH_ENABLED;', ''),
+    iff(NotSet == 1, 'SETTING_NOT_SET;', ''),
+    iff(AnonymousPull == 1, 'ANONYMOUS_PULL;', ''),
+    iff(EntraOff == 1, 'ENTRA_AUTH_DISABLED;', ''))
+| project Resource = name, Type = type, ResourceGroup = resourceGroup, SubscriptionId = subscriptionId,
+          Location = location, Setting, Value, KeyOrPasswordAuth, Extra, FindingCount, Findings, id
+| order by FindingCount desc, id asc

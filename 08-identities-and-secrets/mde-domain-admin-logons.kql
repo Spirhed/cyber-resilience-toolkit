@@ -1,0 +1,66 @@
+// TITLE       : Devices where accounts log on with a Domain Admins, Enterprise Admins or Schema Admins token
+// ID          : IDN-MDE-03
+// CATEGORY    : 08-identities-and-secrets
+// QUESTION    : On which devices do accounts log on with a token that holds Domain Admins, Enterprise Admins
+//               or Schema Admins, and which accounts are they?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceLogonEvents
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint, including domain controllers and the
+//               servers used to administer them. A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Microsoft notes that credentials are always exposed on the computer an administrator works
+//               from, and that interactive, Remote Desktop, batch and service logons also leave reusable
+//               credentials on the target. A Domain Admins token on an ordinary server or workstation means
+//               control of the whole domain can be taken from that device. NSM ICT Security Principles 2.6.5 asks to minimise the privileges of management
+//               accounts. This query shows where the most privileged Active Directory groups are actually used.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./08-identities-and-secrets/mde-domain-admin-logons.kql
+// PARAMETERS  : lookback - how far back to look. Default 14 days.
+//               expectedDevices - devices where these logons are expected, for example domain controllers and
+//                                 dedicated administration workstations, as lower-case DeviceName values.
+//                                 Default empty: all devices are shown.
+// HOW TO READ : One row per device and account. DomainAdminLogons, EnterpriseAdminLogons and SchemaAdminLogons
+//               count the logons whose token held that group. The token shows the group membership at the time
+//               of logon, including temporary elevation. LogonTypes shows how the account logged on. Domain
+//               controllers and dedicated administration workstations are expected; every other device is a
+//               finding.
+// NEXT STEP   : For each unexpected device, find out which task brought a domain administrator there. Move
+//               that task to an account with less privilege, or to a dedicated administration workstation, and
+//               consider denying logon for these groups on ordinary servers and workstations. Add the expected
+//               devices to expectedDevices and re-run on a schedule. The list of accounts and devices is input to
+//               "Review segmentation, administrative access and lateral movement risk". It is a first signal,
+//               not an Active Directory tiering analysis.
+// MAPS TO     : Plan: review-boundaries, map-identities | Scorecard: Privileged access |
+//               NIST CSF 2.0: PR.AA-05 | NSM: 2.6.5, 2.2
+// LIMITATIONS : Only token creation events with lsass.exe as the initiating process carry the token fields, and
+//               only on onboarded devices. Devices without Defender for Endpoint, including domain controllers
+//               that are not onboarded, show nothing. Other privileged groups, such as Administrators in the
+//               domain, Account Operators or Backup Operators, are not covered; IDN-LAW-01 shows changes to
+//               them. Group membership can change after logon. Advanced hunting keeps 30 days of data by
+//               default.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicelogonevents-table (retrieved 2026-12-07) - table schema, access-token context fields and sample query
+//   - https://learn.microsoft.com/en-us/windows-server/identity/securing-privileged-access/reference-tools-logon-types (retrieved 2026-12-07) - credential exposure on source and target computers
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-overview (retrieved 2026-12-07) - data retention
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;                     // how far back to look
+let expectedDevices = dynamic([]);      // lower-case DeviceName values where these logons are expected
+DeviceLogonEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName =~ "lsass.exe"
+| where AdditionalFields has_any ("TokenHasDomainAdminSid", "TokenHasEnterpriseAdminSid", "TokenHasSchemaAdminSid")
+| where tolower(DeviceName) !in (expectedDevices)
+| extend TokenContext = parse_json(AdditionalFields)
+| extend DomainAdmin = tobool(TokenContext.TokenHasDomainAdminSid),
+         EnterpriseAdmin = tobool(TokenContext.TokenHasEnterpriseAdminSid),
+         SchemaAdmin = tobool(TokenContext.TokenHasSchemaAdminSid)
+| where DomainAdmin or EnterpriseAdmin or SchemaAdmin
+| summarize Logons = count(), DomainAdminLogons = countif(DomainAdmin),
+            EnterpriseAdminLogons = countif(EnterpriseAdmin), SchemaAdminLogons = countif(SchemaAdmin),
+            LogonTypes = make_set(LogonType), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+            by DeviceName, AccountDomain, AccountName
+| project DeviceName, AccountDomain, AccountName, Logons, DomainAdminLogons, EnterpriseAdminLogons,
+          SchemaAdminLogons, LogonTypes, FirstSeen, LastSeen
+| order by DeviceName asc, AccountName asc

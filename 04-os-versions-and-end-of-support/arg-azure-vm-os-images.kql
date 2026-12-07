@@ -1,0 +1,88 @@
+// TITLE       : Azure virtual machines by source image, with the Windows Server version the image names
+// ID          : OSV-ARG-03
+// CATEGORY    : 04-os-versions-and-end-of-support
+// QUESTION    : Which images were our Azure virtual machines built from, and which of them name a Windows Server version that is out of support or will be within 12 or 24 months?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources (microsoft.compute/virtualmachines)
+// PREREQS     : Reader on the subscriptions or management groups in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Virtual machines in Azure are easy to create and easy to forget. Under Microsoft's Fixed
+//               Lifecycle Policy, security updates stop when extended support ends unless an Extended
+//               Security Updates (ESU) program covers the machine. The image reference is in every
+//               virtual machine resource, so this query works without an agent and covers machines that no
+//               other tool reports.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./04-os-versions-and-end-of-support/arg-azure-vm-os-images.kql
+// PARAMETERS  : None. Resource Graph does not document let statements, so the 365-day and 730-day horizons
+//               and the lifecycle dates are written into the query.
+// HOW TO READ : One row per virtual machine. publisher, offer, sku and imageVersion are the image the machine
+//               was created from. exactVersion is the image version resolved when imageVersion is latest, and
+//               may be empty. imageId is set for custom and gallery images. ImageSource tells which kind of
+//               image it is. For Microsoft Windows Server images (offer WindowsServer) ImageProduct is matched
+//               from the year in sku, for example 2016-Datacenter. Windows Server 2012 and 2012 R2 share the
+//               same dates, so both map to one product. ImageStatus is Unsupported, EndsWithin12Months,
+//               EndsWithin24Months or Supported from SecurityUpdatesEnd, and NotMatched for other images.
+//               powerState shows whether the machine runs. Priority orders the rows.
+// NEXT STEP   : Confirm the running version of every Unsupported, EndsWithin12Months and NotMatched machine
+//               with Get-OsSupportStatus.ps1 or mde-os-end-of-support.kql. Give each confirmed machine an owner
+//               and a replacement date, and delete machines nobody owns. The result is evidence for the task
+//               "Reassess the organisation's cyber risk".
+// MAPS TO     : Plan: reassess-risk | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-02, ID.AM-08, PR.PS-02 | NSM: 1.2.4
+// LIMITATIONS : The image is what the machine was created from, not what it runs today. An in-place upgrade
+//               is not visible. Machines created from an uploaded or attached disk have no image reference.
+//               Custom, gallery and third-party images are not matched to a product. Windows Server 2008 and
+//               2008 R2 images are not matched. Virtual machine scale sets are not included. The dates are
+//               copied from Microsoft lifecycle pages read on 2026-12-06 and kept in
+//               reference/windows-lifecycle.csv; check them before you act.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/explore-resources (retrieved 2026-12-07) - virtual machine resource with storageProfile.imageReference publisher, offer, sku, version and osDisk.osType, createOption
+//   - https://learn.microsoft.com/en-us/azure/virtual-machines/resource-graph-samples (retrieved 2026-12-07) - samples using properties.storageProfile.osDisk.osType and properties.extended.instanceView.powerState.code
+//   - https://learn.microsoft.com/en-us/python/api/azure-mgmt-compute/azure.mgmt.compute.models.imagereference (retrieved 2026-12-07) - ImageReference properties id and exact_version (exactVersion)
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - supported operators and extended properties
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2012 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2012-r2 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2016 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2019 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2022 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2025 (retrieved 2026-12-06) - end dates
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.compute/virtualmachines'
+| extend osType = tostring(properties.storageProfile.osDisk.osType),
+         createOption = tostring(properties.storageProfile.osDisk.createOption),
+         publisher = tostring(properties.storageProfile.imageReference.publisher),
+         offer = tostring(properties.storageProfile.imageReference.offer),
+         sku = tostring(properties.storageProfile.imageReference.sku),
+         imageVersion = tostring(properties.storageProfile.imageReference.version),
+         exactVersion = tostring(properties.storageProfile.imageReference.exactVersion),
+         imageId = tostring(properties.storageProfile.imageReference.id),
+         powerState = tostring(properties.extended.instanceView.powerState.code)
+| extend ImageSource = iff(isnotempty(publisher), 'Marketplace or platform image',
+                       iff(isnotempty(imageId), 'Custom or gallery image', 'No image reference'))
+| extend skuLower = tolower(sku)
+| extend ImageProduct = iff(offer =~ 'WindowsServer',
+                        iff(skuLower contains '2025', 'Windows Server 2025',
+                        iff(skuLower contains '2022', 'Windows Server 2022',
+                        iff(skuLower contains '2019', 'Windows Server 2019',
+                        iff(skuLower contains '2016', 'Windows Server 2016',
+                        iff(skuLower contains '2012', 'Windows Server 2012 or 2012 R2', ''))))), '')
+| extend SecurityUpdatesEnd = todatetime(
+         iff(ImageProduct == 'Windows Server 2012 or 2012 R2', '2023-10-10',
+         iff(ImageProduct == 'Windows Server 2016', '2027-01-12',
+         iff(ImageProduct == 'Windows Server 2019', '2029-01-09',
+         iff(ImageProduct == 'Windows Server 2022', '2031-10-14',
+         iff(ImageProduct == 'Windows Server 2025', '2034-11-14', ''))))))
+| extend ImageStatus = iff(isnotnull(SecurityUpdatesEnd),
+                       iff(SecurityUpdatesEnd < now(), 'Unsupported',
+                       iff(SecurityUpdatesEnd < now(+365d), 'EndsWithin12Months',
+                       iff(SecurityUpdatesEnd < now(+730d), 'EndsWithin24Months', 'Supported'))),
+                       'NotMatched')
+| extend Priority = iff(ImageStatus == 'Unsupported', 1, iff(ImageStatus == 'EndsWithin12Months', 2,
+                    iff(ImageStatus == 'EndsWithin24Months', 3, iff(ImageStatus == 'NotMatched', 4, 5))))
+| project id, name, Priority, ImageStatus, ImageProduct, SecurityUpdatesEnd, osType, ImageSource, publisher,
+          offer, sku, imageVersion, exactVersion, imageId, createOption, powerState, resourceGroup,
+          subscriptionId, location
+| order by Priority asc, SecurityUpdatesEnd asc, name asc

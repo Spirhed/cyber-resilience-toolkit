@@ -1,0 +1,64 @@
+// TITLE       : Onboarded devices whose Defender for Endpoint sensor is not active
+// ID          : INV-MDE-03
+// CATEGORY    : 01-inventory-and-agent-coverage
+// QUESTION    : Which devices look protected because they are onboarded, but have a sensor that does not report?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceInfo
+// PREREQS     : Microsoft Defender for Endpoint. A Defender XDR role that allows advanced hunting. For the
+//               runner: Microsoft Graph permission ThreatHunting.Read.All.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : An onboarded device counts as covered in most reports, even when its sensor has stopped
+//               sending data. Microsoft marks a sensor Inactive after 7 days without signals and
+//               Misconfigured when it reports partly or not at all. On those devices the SOC can neither
+//               see nor act, which is the gap plan task agree-authority must know about. NSM 3.2.5 asks the
+//               organisation to verify that the monitoring works as intended.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting, paste the query. Or sign in to Microsoft Graph
+//               with ThreatHunting.Read.All and run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./01-inventory-and-agent-coverage/mde-inactive-sensors.kql
+//               -OutputFolder ./out
+// PARAMETERS  : lookback      - how many days of DeviceInfo records to read (default 30d, the default
+//                               advanced hunting retention).
+//               inactiveAfter - a device without a record for this long counts as not reporting (default 7d,
+//                               the same limit Microsoft uses for Inactive).
+// HOW TO READ : One row per onboarded device whose latest SensorHealthState is not Active, or whose latest
+//               record is older than inactiveAfter. HasActiveTwin is true when another entry with the same
+//               DeviceName is active: usually the old entry of a reinstalled or renamed device, which is
+//               housekeeping, not a gap. Rows with HasActiveTwin = false come first; they are the findings.
+//               DaysSinceLastReport counts days since the latest record.
+// NEXT STEP   : The endpoint team checks each finding within a week: restore the sensor (see the
+//               troubleshooting page in SOURCES), or confirm that the machine is retired. Until restored,
+//               the SOC treats the machine as unmonitored. Re-run weekly and keep the results as evidence for
+//               plan task validate-security.
+// MAPS TO     : Plan: validate-security, agree-authority | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: DE.CM-09, PR.PS-04 | NSM: 3.1.3, 3.2.5
+// LIMITATIONS : A device offline for longer than lookback does not appear. Values of SensorHealthState other
+//               than Active are shown as stored; the query does not depend on their exact spelling.
+//               HasActiveTwin matches on DeviceName only, so two different machines with the same name
+//               are treated as one.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - DeviceInfo columns Timestamp, DeviceId, DeviceName, SensorHealthState, OnboardingStatus, ClientVersion, MergedToDeviceId
+//   - https://learn.microsoft.com/defender-endpoint/check-sensor-status (retrieved 2026-12-06) - sensor health states and the 7 day limit for Inactive
+//   - https://learn.microsoft.com/defender-endpoint/fix-unhealthy-sensors (retrieved 2026-12-06) - inactive entries left by reinstalled or renamed devices; how to fix sensors
+//   - https://learn.microsoft.com/defender-endpoint/review-detected-threats#faqs (retrieved 2026-12-06) - values Onboarded and Active in a DeviceInfo query
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 30d;      // DeviceInfo records to read
+let inactiveAfter = 7d;  // no record for this long counts as not reporting
+let latest = DeviceInfo
+    | where Timestamp > ago(lookback)
+    | summarize arg_max(Timestamp, DeviceName, SensorHealthState, OnboardingStatus, OSPlatform, OSVersion,
+                        ClientVersion, MachineGroup, MergedToDeviceId)
+        by DeviceId
+    | where isempty(MergedToDeviceId)
+    | where OnboardingStatus == "Onboarded";
+let activeNames = latest
+    | where SensorHealthState == "Active" and Timestamp > ago(inactiveAfter)
+    | distinct DeviceName;
+latest
+| where SensorHealthState != "Active" or Timestamp < ago(inactiveAfter)
+| extend HasActiveTwin = DeviceName in (activeNames)
+| extend DaysSinceLastReport = datetime_diff('day', now(), Timestamp)
+| project DeviceName, SensorHealthState, DaysSinceLastReport, LastReport = Timestamp, HasActiveTwin,
+          OSPlatform, OSVersion, ClientVersion, MachineGroup, DeviceId
+| order by HasActiveTwin asc, DaysSinceLastReport desc

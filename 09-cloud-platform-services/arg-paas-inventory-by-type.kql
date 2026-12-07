@@ -1,0 +1,91 @@
+// TITLE       : Azure platform services (PaaS) counted by service area, type, subscription and region
+// ID          : CLD-ARG-01
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which Azure platform services do we run, how many of each, and in which subscriptions and
+//               regions?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources, ResourceContainers
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Platform services are easy to miss in an inventory built around servers. The provider patches
+//               the service, but the customer owns its configuration, and several services accept traffic
+//               from public networks by default (the ARM template reference states this for Service Bus,
+//               Event Grid and API Management). NIST CSF 2.0 ID.AM-02 and ID.AM-04 ask for inventories of
+//               services, including services provided by suppliers, and NSM ICT Security Principles 1.2.4 asks
+//               you to identify the software in use. This count is the first map for the rest of the category.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-paas-inventory-by-type.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters. To add a resource type, add it to the where clause and to the right service
+//               area in the case expression.
+// HOW TO READ : One row per service area, resource type, subscription and region, with the number of
+//               resources. ServiceArea groups the types: AI, Web and API, Data, Messaging and integration,
+//               Secrets configuration and automation, Containers. A type you did not expect, a subscription
+//               nobody owns, or a region outside your policy is a finding. AI and Web and API rows are the
+//               starting list for CLD-ARG-06 and CLD-ARG-07.
+// NEXT STEP   : Name an owner for every service area per subscription and record it in the asset register.
+//               Ask the owner of each unexpected type or region whether it is still needed. Run the
+//               type-specific items in this folder next (CLD-ARG-02 to CLD-ARG-11). Keep the CSV as the
+//               baseline for "Map AI services, MCP servers, APIs and integrations" and "Map all
+//               internet-exposed infrastructure".
+// MAPS TO     : Plan: map-exposure, map-ai | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-02, ID.AM-04 | NSM: 1.2, 1.2.4
+// LIMITATIONS : Counts only the 36 resource types in the list, all of which the Resource Graph reference lists
+//               in the resources table. Other platform services are not counted until you add their types.
+//               Shows only subscriptions the signed-in account can read. The result is a summary without an id
+//               column, and the language reference marks summarize as simplified to the first page: if the
+//               result has 1,000 rows, run it per management group or per subscription. Resource Graph holds
+//               the current state only, so there is no history.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/reference/supported-tables-resources (retrieved 2026-12-06) - all 36 types are in the resources table
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - supported operators, summarize first page only, join with ResourceContainers
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+//   - https://learn.microsoft.com/azure/governance/resource-graph/samples/samples-by-category#general (retrieved 2026-12-07) - summarize count() by subscriptionId joined to ResourceContainers for the subscription name
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.servicebus/namespaces (retrieved 2026-12-06) - publicNetworkAccess, enabled by default
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.eventgrid/topics (retrieved 2026-12-06) - publicNetworkAccess, enabled by default
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.apimanagement/service (retrieved 2026-12-06) - publicNetworkAccess, default value Enabled
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type in~ (
+    'microsoft.cognitiveservices/accounts', 'microsoft.cognitiveservices/accounts/projects',
+    'microsoft.machinelearningservices/workspaces', 'microsoft.search/searchservices',
+    'microsoft.botservice/botservices',
+    'microsoft.web/sites', 'microsoft.web/staticsites', 'microsoft.apimanagement/service',
+    'microsoft.app/containerapps', 'microsoft.app/managedenvironments',
+    'microsoft.signalrservice/signalr', 'microsoft.signalrservice/webpubsub',
+    'microsoft.storage/storageaccounts', 'microsoft.sql/servers', 'microsoft.sql/managedinstances',
+    'microsoft.dbforpostgresql/flexibleservers', 'microsoft.dbformysql/flexibleservers',
+    'microsoft.documentdb/databaseaccounts', 'microsoft.cache/redis', 'microsoft.cache/redisenterprise',
+    'microsoft.datafactory/factories', 'microsoft.synapse/workspaces', 'microsoft.databricks/workspaces',
+    'microsoft.servicebus/namespaces', 'microsoft.eventhub/namespaces', 'microsoft.eventgrid/topics',
+    'microsoft.eventgrid/domains', 'microsoft.eventgrid/namespaces', 'microsoft.devices/iothubs',
+    'microsoft.logic/workflows',
+    'microsoft.keyvault/vaults', 'microsoft.keyvault/managedhsms',
+    'microsoft.appconfiguration/configurationstores', 'microsoft.automation/automationaccounts',
+    'microsoft.containerregistry/registries', 'microsoft.containerservice/managedclusters')
+| extend ServiceArea = case(
+    type in~ ('microsoft.cognitiveservices/accounts', 'microsoft.cognitiveservices/accounts/projects',
+              'microsoft.machinelearningservices/workspaces', 'microsoft.search/searchservices',
+              'microsoft.botservice/botservices'), 'AI',
+    type in~ ('microsoft.web/sites', 'microsoft.web/staticsites', 'microsoft.apimanagement/service',
+              'microsoft.app/containerapps', 'microsoft.app/managedenvironments',
+              'microsoft.signalrservice/signalr', 'microsoft.signalrservice/webpubsub'), 'Web and API',
+    type in~ ('microsoft.servicebus/namespaces', 'microsoft.eventhub/namespaces', 'microsoft.eventgrid/topics',
+              'microsoft.eventgrid/domains', 'microsoft.eventgrid/namespaces', 'microsoft.devices/iothubs',
+              'microsoft.logic/workflows'), 'Messaging and integration',
+    type in~ ('microsoft.keyvault/vaults', 'microsoft.keyvault/managedhsms',
+              'microsoft.appconfiguration/configurationstores',
+              'microsoft.automation/automationaccounts'), 'Secrets configuration and automation',
+    type in~ ('microsoft.containerregistry/registries', 'microsoft.containerservice/managedclusters'), 'Containers',
+    'Data')
+| summarize Resources = count() by ServiceArea, Type = type, subscriptionId, Location = location
+| join kind=leftouter (
+    ResourceContainers
+    | where type =~ 'microsoft.resources/subscriptions'
+    | project SubscriptionName = name, subscriptionId
+  ) on subscriptionId
+| project ServiceArea, Type, SubscriptionName, SubscriptionId = subscriptionId, Location, Resources
+| order by ServiceArea asc, Type asc, SubscriptionName asc, Location asc

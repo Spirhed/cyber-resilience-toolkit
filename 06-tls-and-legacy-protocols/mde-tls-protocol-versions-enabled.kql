@@ -1,0 +1,61 @@
+// TITLE       : TLS protocol versions reported as enabled, per device
+// ID          : TLS-MDE-02
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : On which devices does Defender Vulnerability Management report TLS protocol versions as enabled, and which versions?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmInfoGathering, DeviceTvmInfoGatheringKB
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability
+//               Management. A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Microsoft describes TLS 1.0 and TLS 1.1 as outdated and has retired them in Azure SQL.
+//               Windows versions in the market still enable them by default, and Microsoft has started to
+//               disable them by default in new Windows releases. A server that still accepts them lets old
+//               clients connect with weaker protection. NSM measures 2.7.2 and 2.7.4 ask for recommended
+//               algorithms and for encryption of confidential data in transit, and 2.3.3 asks you to
+//               deactivate what you do not need. Defender collects the enabled TLS versions on servers;
+//               this query lists them per device.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./06-tls-and-legacy-protocols/mde-tls-protocol-versions-enabled.kql
+// PARAMETERS  : lookback    - how far back to look for assessment records. Default 14 days.
+//               valueToFind - the value to list. Default "Enabled", the value the Learn example uses.
+//                             Set it to "" to list every value of the TLS fields.
+// HOW TO READ : One row per device and TLS field, with the latest value in the lookback period. FieldName
+//               and Description come from DeviceTvmInfoGatheringKB and say which protocol version and side
+//               (client or server) the field covers; the Learn example uses TlsClient10 and TlsServer10 for
+//               TLS 1.0. Rows for TLS 1.0, TLS 1.1 and SSL are the findings. Rows for TLS 1.2 and TLS 1.3
+//               are expected. Server-side rows matter most, because they decide what a server accepts.
+// NEXT STEP   : Before you disable a version on a server, find the clients that still use it: run
+//               Test-TlsProtocolSupport.ps1 (TLS-PS-01) against the server and check the application owners.
+//               Confirm the setting with Get-SchannelConfiguration.ps1 (TLS-PS-02) or TLS-CMP-02. Disable
+//               TLS 1.0 and TLS 1.1 on a pilot group first, then widen it. Record the result as evidence for
+//               the plan task "Begin a cryptographic inventory and PQC risk assessment".
+// MAPS TO     : Plan: inventory-cryptography, review-boundaries | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.DS-02, PR.PS-01 | NSM: 2.3.3, 2.7.2, 2.7.4
+// LIMITATIONS : Learn says the table covers enabled TLS protocol versions on servers; it does not document
+//               how the values are derived or which values other than "Enabled" occur, so a device with no
+//               row is not proof that old versions are off. The tables are in preview and may change. They
+//               exist only in Defender XDR advanced hunting and return no rows in Microsoft Sentinel. The
+//               query shows configuration, not traffic: an enabled version may never be used.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvminfogathering-table (retrieved 2026-12-06) - table schema, enabled TLS protocol versions on servers, preview status
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvminfogatheringkb-table (retrieved 2026-12-06) - table schema, Categories contains "tls", TlsClient10 and TlsServer10 example
+//   - https://learn.microsoft.com/en-us/windows/win32/secauthn/protocols-in-tls-ssl--schannel-ssp- (retrieved 2026-12-06) - TLS protocol version defaults per Windows version, TLS 1.0 and 1.1 disabled by default in new releases
+//   - https://learn.microsoft.com/en-us/azure/azure-sql/database/connectivity-settings (retrieved 2026-12-06) - TLS 1.0 and 1.1 described as outdated and retired in Azure SQL
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;           // how far back to look for assessment records
+let valueToFind = "Enabled";  // the value to list; "" lists every value
+let tlsFields =
+    DeviceTvmInfoGatheringKB
+    | where Categories contains "tls"
+    | project FieldName, Description;
+DeviceTvmInfoGathering
+| where Timestamp > ago(lookback)
+| mv-expand FieldName = bag_keys(AdditionalFields) to typeof(string)
+| join kind=inner tlsFields on FieldName
+| extend Value = tostring(AdditionalFields[FieldName])
+| summarize arg_max(Timestamp, Value, DeviceName, OSPlatform) by DeviceId, FieldName, Description
+| where isempty(valueToFind) or Value =~ valueToFind
+| project DeviceName, OSPlatform, FieldName, Description, Value, LastAssessed = Timestamp, DeviceId
+| order by FieldName asc, DeviceName asc

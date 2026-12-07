@@ -1,0 +1,84 @@
+// TITLE       : Virtual machines with a public IP address on a network interface, and the NSGs that protect them
+// ID          : EXP-ARG-03
+// CATEGORY    : 02-exposure-and-network
+// QUESTION    : Which virtual machines can be reached directly from the internet, and does a network
+//               security group sit in front of each of them?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources (microsoft.network/networkinterfaces, microsoft.network/publicipaddresses,
+//               microsoft.network/virtualnetworks)
+// PREREQS     : Reader on the subscriptions or management groups in scope. No agent or data collection.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A virtual machine with its own public IP address is reachable from the whole internet on
+//               every port that its network security groups and host firewall allow. Microsoft documents
+//               that a Basic SKU public IP is open by default, while a Standard SKU address is closed
+//               until a network security group allows traffic. NSM ICT Security Principles 2.2.3 asks for
+//               segmentation in line with the risk, and 2.4.1 for access control on network ports. This
+//               query lists the machines where those controls carry the whole load.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./02-exposure-and-network/arg-vm-with-public-ip.kql
+//               -UseTenantScope -OutputFolder ./out
+// PARAMETERS  : None.
+// HOW TO READ : One row per IP configuration that has a public IP address, on a network interface that
+//               is attached to a virtual machine. NicNsg and SubnetNsg name the network security groups on
+//               the interface and on its subnet; both apply to inbound traffic. NoNsg is true when neither
+//               exists. OpenByDefault is true for a Basic SKU address with no network security group: every
+//               port that listens on the machine can be reached from the internet unless the host firewall
+//               blocks it. That is the most urgent finding. NoNsg with a Standard SKU address is closed by
+//               default but has no rules you can review, so it is a finding too. For machines with a
+//               network security group, read its inbound rules with EXP-ARG-02.
+// NEXT STEP   : For each machine, the owner decides whether it needs a public address at all. Remove the
+//               address where it does not, and publish services through a load balancer, application
+//               gateway or firewall instead. Attach a network security group where none exists. Give
+//               management access through a bastion host, VPN or just-in-time access. Keep the result as
+//               evidence for reduce-exposure and re-run it after the changes.
+// MAPS TO     : Plan: reduce-exposure, map-exposure | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: PR.IR-01, ID.AM-02 | NSM: 2.2.3, 2.4.1
+// LIMITATIONS : Resource Graph holds the current state only, so there is no time filter and no history.
+//               Only network interfaces attached to a virtual machine are listed. Machines that are
+//               reached through a load balancer (load-balancing or inbound NAT rules), an application
+//               gateway or a firewall DNAT rule have no public IP on the interface and are not in the
+//               result; find those front ends with EXP-ARG-01. Per-instance public IP configurations on
+//               uniform virtual machine scale sets are not public IP resources and are not covered. The
+//               query does not read the rules inside the network security groups or the host firewall.
+// SOURCES     :
+//   - https://learn.microsoft.com/azure/governance/resource-graph/samples/advanced#list-virtual-machines-with-their-network-interface-and-public-ip (retrieved 2026-12-06) - join of network interfaces and public IP addresses in Resource Graph
+//   - https://learn.microsoft.com/en-us/rest/api/virtualnetwork/network-security-groups/get (retrieved 2026-12-06) - NetworkInterface properties virtualMachine, networkSecurityGroup, ipConfigurations; IP configuration properties publicIPAddress, subnet, privateIPAddress; Subnet property networkSecurityGroup; PublicIPAddress properties ipAddress, dnsSettings.fqdn, sku.name
+//   - https://learn.microsoft.com/azure/virtual-network/ip-services/public-ip-addresses#sku (retrieved 2026-12-07) - Standard SKU closed to inbound traffic until an NSG allows it, Basic SKU open by default
+//   - https://learn.microsoft.com/azure/virtual-network/ip-services/public-ip-upgrade-vm (retrieved 2026-12-07) - NSG on the NIC or the subnet; per-instance scale set public IP configurations are not public IP resources
+//   - https://learn.microsoft.com/azure/governance/resource-graph/samples/samples-by-category (retrieved 2026-12-07) - split() on resource IDs in Resource Graph
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - join and mv-expand limits
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.network/networkinterfaces'
+| where isnotempty(tostring(properties.virtualMachine.id))
+| extend VmId = tostring(properties.virtualMachine.id),
+         NicNsgId = tostring(properties.networkSecurityGroup.id)
+| mv-expand ipconfig = properties.ipConfigurations limit 2000
+| extend publicIpId = tolower(tostring(ipconfig.properties.publicIPAddress.id)),
+         subnetId = tolower(tostring(ipconfig.properties.subnet.id)),
+         PrivateIp = tostring(ipconfig.properties.privateIPAddress)
+| where isnotempty(publicIpId)
+| project id, NicName = name, VmId, NicNsgId, publicIpId, subnetId, PrivateIp, resourceGroup, subscriptionId, location
+| join kind=leftouter (
+    Resources
+    | where type =~ 'microsoft.network/publicipaddresses'
+    | project publicIpId = tolower(id), PublicIp = tostring(properties.ipAddress),
+              Fqdn = tostring(properties.dnsSettings.fqdn), PipSku = tostring(sku.name)
+) on publicIpId
+| join kind=leftouter (
+    Resources
+    | where type =~ 'microsoft.network/virtualnetworks'
+    | mv-expand subnet = properties.subnets limit 2000
+    | project subnetId = tolower(tostring(subnet.id)), SubnetNsgId = tostring(subnet.properties.networkSecurityGroup.id)
+) on subnetId
+| extend VmName = tostring(split(VmId, '/')[8]),
+         NicNsg = tostring(split(NicNsgId, '/')[8]),
+         SubnetNsg = tostring(split(SubnetNsgId, '/')[8]),
+         SubnetName = tostring(split(subnetId, '/')[10])
+| extend NoNsg = isempty(NicNsgId) and isempty(SubnetNsgId)
+| extend OpenByDefault = NoNsg and PipSku =~ 'Basic'
+| project id, VmName, NicName, PrivateIp, PublicIp, Fqdn, PipSku, OpenByDefault, NoNsg, NicNsg, SubnetNsg,
+          SubnetName, VmId, NicNsgId, SubnetNsgId, resourceGroup, subscriptionId, location
+| order by OpenByDefault desc, NoNsg desc, VmName asc

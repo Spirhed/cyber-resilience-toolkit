@@ -1,0 +1,64 @@
+// TITLE       : Days from release to installation of Windows security updates on Windows 10 and 11 devices
+// ID          : PAT-LAW-01
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : For each Windows 10 and 11 device, how many days did it take to install the monthly security
+//               updates released in the last 90 days, and which devices still do not have them?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : UCClientUpdateStatus
+// PREREQS     : Windows Update for Business reports enrolled and writing to a Log Analytics workspace, with
+//               devices sending Windows diagnostic data. Log Analytics Reader on the workspace.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Client devices are where users open mail and browse, and they can be patched on a different
+//               schedule from servers. NSM ICT Security Principles 2.3.1 asks for centrally managed
+//               practices for security updates, and NIST CSF 2.0 ID.RA-06 asks that risk responses are
+//               planned and tracked. The reports service already records the release time and the install
+//               time of each update per device, so the tempo can be measured without new tooling.
+// HOW TO RUN  : Azure portal > Log Analytics workspace used by Windows Update for Business reports > Logs.
+//               Paste the query below the header, or run
+//               tools/Invoke-LawQuery.ps1 -Path ./03-patching-and-vulnerabilities/law-wufb-quality-update-latency.kql -WorkspaceId <workspace id>
+// PARAMETERS  : lookback       - how far back to look for the latest daily snapshot. Default 7 days.
+//               releasedWithin - only security updates released in this period. Default 90 days.
+// HOW TO READ : One row per device and security update (KB). ReleaseDate is the release date of the update
+//               and InstallDate the time the device reported it installed. DaysToInstall is the difference in
+//               whole days for installed updates. DaysOpen is the age of updates that are not installed yet.
+//               RestartRequiredTime is set when the device first reported that it needs a restart. Group is
+//               the Windows version (TargetVersion). Findings: rows with DaysOpen, and installed rows with
+//               DaysToInstall above your target. Export the result and run Measure-PatchLatency.ps1 for
+//               median and 90th percentile; the column names match its defaults.
+// NEXT STEP   : Give each group over target an owner and a change to the process (deferral periods,
+//               deadlines, restart policy). Check devices with DaysOpen of several months one by one and
+//               record the cause. Keep the monthly result as the Mitigation latency indicator for clients;
+//               it is evidence for the plan task measure-response.
+// MAPS TO     : Plan: measure-response | Scorecard: Mitigation latency | NIST CSF 2.0: PR.PS-02, ID.RA-06 |
+//               NSM: 2.3.1
+// LIMITATIONS : Covers only Windows 10 and Windows 11 devices that send diagnostic data to Windows Update for
+//               Business reports; use the Update Manager or Configuration Manager items for servers. Devices
+//               that have not reported within the look-back are missing, and the FAQ says a device can take up
+//               to 14 days to appear. The table is a daily snapshot; the query keeps the latest snapshot per
+//               device and update. The FAQ notes that a
+//               day can be missing if the service skipped an ingestion. Group is the Windows version, not an
+//               owner group: join your own device list if you group by owner.
+// SOURCES     :
+//   - https://learn.microsoft.com/windows/deployment/update/wufb-reports-schema-ucclientupdatestatus (retrieved 2026-12-06) - columns UpdateReleaseTime, UpdateInstalledTime, RestartRequiredTime, TargetKBNumber, TimeGenerated
+//   - https://learn.microsoft.com/windows/deployment/update/wufb-reports-schema-enumerated-types (retrieved 2026-12-06) - UpdateCategory WindowsQualityUpdate, UpdateClassification Security
+//   - https://learn.microsoft.com/windows/deployment/update/wufb-reports-overview (retrieved 2026-12-06) - scope: Windows 10 and 11 devices, tables, Log Analytics storage
+//   - https://learn.microsoft.com/windows/deployment/update/wufb-reports-faq (retrieved 2026-12-06) - daily ingestion, time for devices to appear
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 7d;           // how far back to look for the latest daily snapshot
+let releasedWithin = 90d;    // only security updates released in this period
+UCClientUpdateStatus
+| where TimeGenerated > ago(lookback)
+| where UpdateCategory == "WindowsQualityUpdate"
+| where UpdateClassification == "Security"
+| where UpdateReleaseTime > ago(releasedWithin)
+| summarize arg_max(TimeGenerated, DeviceName, TargetVersion, TargetBuild, UpdateDisplayName, UpdateReleaseTime,
+                    UpdateInstalledTime, RestartRequiredTime, ClientSubstate) by AzureADDeviceId, TargetKBNumber
+| extend Installed = isnotnull(UpdateInstalledTime)
+| extend DaysToInstall = iff(Installed, datetime_diff('day', UpdateInstalledTime, UpdateReleaseTime), long(null)),
+         DaysOpen = iff(Installed, long(null), datetime_diff('day', now(), UpdateReleaseTime))
+| project Machine = DeviceName, Group = TargetVersion, Update = TargetKBNumber, ReleaseDate = UpdateReleaseTime,
+          InstallDate = UpdateInstalledTime, DaysToInstall, DaysOpen, RestartRequiredTime, ClientSubstate,
+          UpdateDisplayName, TargetBuild, AzureADDeviceId, SnapshotTime = TimeGenerated
+| order by DaysOpen desc, DaysToInstall desc

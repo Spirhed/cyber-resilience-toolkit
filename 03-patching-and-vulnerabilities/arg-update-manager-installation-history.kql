@@ -1,0 +1,71 @@
+// TITLE       : Update installation runs in Azure Update Manager over the last 30 days, with failures first
+// ID          : PAT-ARG-04
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : Which update installation runs on our Azure VMs and Arc-enabled servers failed, left updates
+//               pending, ran out of maintenance window or still wait for a restart?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : patchinstallationresources
+// PREREQS     : Machines that Azure Update Manager installs updates on (scheduled or one-time
+//               installation). Reader on the subscriptions in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A schedule that exists is not the same as updates that got installed. Failed runs, runs that
+//               exceed the maintenance window and restarts that never happen leave machines exposed while the
+//               plan says they are patched. NSM ICT Security Principles 2.3.1 asks for centrally managed
+//               practices for security updates, and NIST CSF 2.0 PR.PS-02 asks that software is maintained
+//               commensurate with risk. This query checks the outcome of each run.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./03-patching-and-vulnerabilities/arg-update-manager-installation-history.kql
+// PARAMETERS  : The look-back is written inline, because the Resource Graph language reference does not list
+//               the let statement. Change 30d on the line marked lookback. Resource Graph keeps installation
+//               results for 30 days, so a longer look-back returns nothing more.
+// HOW TO READ : One row per installation run per machine. Status is NotStarted, InProgress, Failed,
+//               Succeeded or CompletedWithWarnings; a run is Failed when one or more updates failed.
+//               Installed, Failed, Pending, Excluded and NotSelected are update counts for the run.
+//               RebootStatus is NotNeeded, Required, Started, Failed or Completed. WindowExceeded is true when
+//               the run went past the maintenance window. Attention is true for runs that failed, completed
+//               with warnings, left updates pending, exceeded the window, or need or failed a restart. Those
+//               rows are the findings. Errors holds the first error messages from the machine.
+// NEXT STEP   : Group the Attention rows by cause: the same error on many machines points to one fix in the
+//               process (content source, disk space, window length); a single machine points to an owner.
+//               Restart machines with RebootStatus Required or Failed. Lengthen or split windows that are
+//               exceeded. Record each fix with an owner and a date. Evidence for the plan tasks
+//               reduce-exposure and measure-response.
+// MAPS TO     : Plan: reduce-exposure, measure-response | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: PR.PS-02, ID.RA-06 | NSM: 2.3.1
+// LIMITATIONS : Only runs started by Azure Update Manager (including automatic VM guest patching) are
+//               recorded. Updates installed by Configuration Manager, WSUS, Windows Automatic Updates or by
+//               hand do not appear. A machine with no row was not patched by Update Manager in the period;
+//               that is not proof that it was not patched. RecordUpdatedAt is the time the record was last
+//               updated, not necessarily the end of the run.
+// SOURCES     :
+//   - https://learn.microsoft.com/azure/update-manager/query-logs (retrieved 2026-12-06) - patchinstallationresources record types, properties, status and rebootStatus values, 30-day history
+//   - https://learn.microsoft.com/azure/update-manager/sample-query-logs (retrieved 2026-12-06) - sample installation queries
+//   - https://learn.microsoft.com/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - supported tables and operators
+// VALIDATION  : schema-checked 2026-12-07
+
+patchinstallationresources
+| where type !has "softwarepatches"
+| extend prop = parse_json(properties)
+| extend StartedAt = todatetime(prop.startDateTime)
+| where StartedAt > ago(30d)    // lookback: Resource Graph keeps 30 days of installation results
+| extend Machine = tostring(split(id, "/")[8]),
+         ResourceGroup = tostring(split(id, "/")[4]),
+         MachineType = iff(tostring(split(id, "/")[6]) =~ "microsoft.hybridcompute", "Arc-enabled server", "Azure VM"),
+         OS = tostring(prop.osType),
+         Status = tostring(prop.status),
+         Installed = coalesce(toint(prop.installedPatchCount), 0),
+         Failed = coalesce(toint(prop.failedPatchCount), 0),
+         Pending = coalesce(toint(prop.pendingPatchCount), 0),
+         Excluded = coalesce(toint(prop.excludedPatchCount), 0),
+         NotSelected = coalesce(toint(prop.notSelectedPatchCount), 0),
+         RebootStatus = tostring(prop.rebootStatus),
+         WindowExceeded = coalesce(tobool(prop.maintenanceWindowExceeded), false),
+         StartedBy = tostring(prop.startedBy),
+         RecordUpdatedAt = todatetime(prop.lastModifiedDateTime),
+         Errors = tostring(prop.errorDetails)
+| extend Attention = Status =~ "Failed" or Status =~ "CompletedWithWarnings" or Pending > 0 or WindowExceeded
+                     or RebootStatus =~ "Required" or RebootStatus =~ "Failed"
+| project Attention, StartedAt, Machine, MachineType, ResourceGroup, OS, Status, Installed, Failed, Pending,
+          Excluded, NotSelected, RebootStatus, WindowExceeded, StartedBy, RecordUpdatedAt, Errors, id
+| order by Attention desc, StartedAt desc

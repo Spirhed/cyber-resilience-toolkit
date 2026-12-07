@@ -1,0 +1,58 @@
+// TITLE       : SMBv1 access attempts on file servers, from the SMBServer audit log (event 3000)
+// ID          : TLS-LAW-03
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : Which servers still receive SMBv1 connection attempts, how often, and since when?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : Event
+// PREREQS     : SMBv1 access auditing turned on for the servers in scope (Set-SmbServerConfiguration
+//               -AuditSmb1Access $true; this is a change, so do it through your normal change process).
+//               The Azure Monitor Agent and a data collection rule that sends event 3000 from the
+//               SMBServer Audit log to the Event table (custom XPath in the form LogName!XPathQuery; copy
+//               the log name from Event Viewer and test the XPath with Get-WinEvent -FilterXPath first).
+//               Read access to the workspace.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Microsoft says SMBv1 has significant security vulnerabilities and strongly encourages you
+//               not to use it. Windows 11 and Windows Server 2019 through 2025 do not install it, and Windows
+//               Server 2028 Preview no longer includes it. Microsoft's advice is to audit SMBv1 access to
+//               find what still depends on it, then update or replace those systems before removing it.
+//               NSM measure 2.3.3 asks you to deactivate functionality you do not need. This query turns
+//               the audit events into a list of servers to act on.
+// HOW TO RUN  : Azure portal > Log Analytics workspace > Logs (or Microsoft Sentinel > Logs). Paste the query
+//               below the header, or run
+//               tools/Invoke-LawQuery.ps1 -Path ./06-tls-and-legacy-protocols/law-smb1-access-audit.kql
+//               -WorkspaceId <workspace GUID>
+// PARAMETERS  : lookback - how far back to look. Default 14 days.
+// HOW TO READ : One row per server. Attempts counts event 3000 entries: each one is an attempt by a client
+//               to use SMBv1 against the server. Messages holds up to 20 distinct event texts, which is where
+//               to look for the client details. Every row is a finding: something on the network still
+//               speaks SMBv1 to that server. No rows means no attempts were recorded, which only counts if
+//               auditing was on and the events reached the workspace for the whole period.
+// NEXT STEP   : Find the clients behind the attempts and their owners. Update or replace them (Microsoft
+//               keeps a list of products that still need SMBv1 and their updates). When no attempts remain
+//               for an agreed period, disable SMBv1 on the server and confirm with TLS-CMP-01 or
+//               Get-LegacyProtocolStatus.ps1 (TLS-PS-03). Turn auditing off again if it was only for this
+//               project. Keep the result as evidence for the plan task "Review segmentation,
+//               administrative access and lateral movement risk".
+// MAPS TO     : Plan: review-boundaries, inventory-cryptography | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.PS-01, PR.DS-02 | NSM: 2.3.3
+// LIMITATIONS : The query does not parse client fields from the event, because Learn does not document the
+//               fields of event 3000; read Messages instead. Only servers with auditing on and events in the
+//               workspace are covered. The query matches the log name by its start and end, because Learn
+//               writes it as Microsoft-Windows-SMBServer\Audit and does not document the exact form stored in
+//               the EventLog column.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/event (retrieved 2026-12-06) - table schema: Computer, EventLog, EventID, RenderedDescription, TimeGenerated
+//   - https://learn.microsoft.com/en-us/windows-server/storage/file-server/troubleshoot/detect-enable-and-disable-smbv1-v2-v3 (retrieved 2026-12-06) - SMBv1 risk, default installation, AuditSmb1Access, SMBServer Audit log and event 3000
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/vm/data-collection-windows-events (retrieved 2026-12-06) - data collection rule XPath format LogName!XPathQuery, extract XPath from Event Viewer, Get-WinEvent -FilterXPath test
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;   // how far back to look
+Event
+| where TimeGenerated > ago(lookback)
+| where EventLog startswith "Microsoft-Windows-SMBServer" and EventLog endswith "Audit" and EventID == 3000
+| summarize Attempts = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+            Messages = make_set(RenderedDescription, 20)
+            by Computer
+| project Computer, Attempts, FirstSeen, LastSeen, Messages
+| order by Attempts desc

@@ -1,0 +1,68 @@
+// TITLE       : SMBv1 server setting in the registry (SMB1 value) on online Configuration Manager clients
+// ID          : TLS-CMP-01
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : On which online Windows devices is the SMBv1 server disabled or enabled through the SMB1
+//               registry value, and where is the value not set?
+// DATA SOURCE : Configuration Manager CMPivot
+// TABLES      : Registry
+// PREREQS     : Configuration Manager current branch with CMPivot. The Run CMPivot permission on the
+//               collection and Read on Inventory Reports; before version 2107 also Read on SMS Scripts and
+//               the default scope. Windows PowerShell 4 or later on the clients. Clients online at the time
+//               of the query.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Microsoft says SMBv1 has significant security vulnerabilities and strongly encourages you
+//               not to use it. No edition of Windows 11 and no version from Windows Server 2019 through 2025
+//               installs it, but Windows 10 Home and Pro, older versions and servers where it was installed
+//               can still run it. Microsoft documents the registry value SMB1 = 0 under
+//               LanmanServer\Parameters as the Group Policy method to disable the SMBv1 server. CMPivot reads
+//               the value live from every online client in a collection, with no extra script or agent. NSM
+//               measure 2.3.3 asks you to deactivate functionality you do not need, and 2.3.5 to verify that
+//               active configurations match the approved ones.
+// HOW TO RUN  : Start with a small pilot collection. In the Configuration Manager console, select the device
+//               collection and start CMPivot. Copy the query without the header with
+//               tools/Get-QueryText.ps1 -Path ./06-tls-and-legacy-protocols/cmpivot-smb1-configuration.kql | Set-Clipboard
+//               and paste it into CMPivot. Export the result to CSV from CMPivot.
+// PARAMETERS  : None. Learn does not list let statements for CMPivot, so the registry path and the value
+//               name are written in the query. To check the SMBv1 client instead, change the path to
+//               'hklm:\SYSTEM\CurrentControlSet\Services\mrxsmb10' and the value name to 'Start'.
+// HOW TO READ : One row per online device that has the value. SMB1 = 0 means the SMBv1 server is disabled,
+//               which is the data Microsoft's Group Policy method sets. SMB1 = 1 means it is enabled, which
+//               is a finding. For the client check, Start = 4 means the SMBv1 client driver is disabled. A
+//               device that completed the query without a row has no SMB1 value. On Windows 7, Windows
+//               Vista, Windows Server 2008 and 2008 R2 that means the SMBv1 server is enabled, because that
+//               is the default. On later versions Microsoft's detection method is Get-SmbServerConfiguration
+//               (EnableSMB1Protocol), so check those devices with it or with Get-LegacyProtocolStatus.ps1
+//               (TLS-PS-03). The status bar and the Query Summary tab show which devices completed, were
+//               offline or failed.
+// NEXT STEP   : For each device where SMBv1 is enabled, find what still uses it with TLS-LAW-03 before you
+//               change anything, and update or replace those systems. Then disable the SMBv1 server through
+//               Group Policy (SMB1 = 0) or remove the SMB 1.0 feature, in rings. Take care with domain
+//               controllers: Microsoft warns that some legacy systems need SYSVOL access but do not support
+//               SMBv2 or SMBv3. Re-run the query on the same collection and keep both exports as evidence for
+//               the plan tasks review-boundaries and inventory-cryptography.
+// MAPS TO     : Plan: review-boundaries, inventory-cryptography | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.PS-01, PR.DS-02 | NSM: 2.3.3, 2.3.5
+// LIMITATIONS : CMPivot runs live against the clients that are online in the chosen collection; offline
+//               clients are not in the result. The results pane shows at most 20,000 rows, a query times out
+//               after one hour, and CMPivot returns data only for clients of the current site unless it runs
+//               from the central administration site. The query reads a setting, not SMBv1 use (see
+//               TLS-LAW-03). Learn documents the property column of the Registry entity but not the name of
+//               the column that holds the data, so the query does not end with project; expand the Registry
+//               entity in the Entities pane to see its properties. The filter uses contains, which Learn
+//               documents as case-insensitive, because Learn's examples for == differ between pages; other
+//               values whose name contains SMB1 can appear and are shown by name. CMPivot also has an
+//               SMBConfig entity, but Learn does not document its columns, so it is not used here.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot (retrieved 2026-12-07) - live query on online clients, permissions, 20,000-row results pane, one-hour timeout, current site unless central administration site, entity properties in the Entities pane, status bar, export to CSV; PowerShell 4 or later on clients; Read on SMS Scripts and the default scope not needed from 2107
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-overview (retrieved 2026-12-06) - Registry and SMBConfig entities, operators where and order by, scalar operators contains and ==
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-changes (retrieved 2026-12-06) - contains is case-insensitive, == examples that differ from the overview page, Query Summary tab
+//   - https://learn.microsoft.com/en-us/intune/configmgr/sum/deploy-use/integrate-windows-update-client-policies (retrieved 2026-12-06) - Microsoft's Registry query pattern that filters on the property column
+//   - https://learn.microsoft.com/en-us/windows-server/storage/file-server/troubleshoot/detect-enable-and-disable-smbv1-v2-v3 (retrieved 2026-12-06) - SMBv1 risk and default installation, SMB1 value under LanmanServer\Parameters (0 disabled, 1 enabled, no value by default on Windows 7 and Windows Server 2008 R2), mrxsmb10 Start = 4, Get-SmbServerConfiguration, care on domain controllers
+// VALIDATION  : schema-checked 2026-12-07
+
+// contains instead of ==: Learn documents contains as case-insensitive, while its examples for == differ.
+// No final project: Learn does not document the name of the column that holds the registry data.
+Registry('hklm:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters')
+| where property contains 'SMB1'
+| order by Device asc

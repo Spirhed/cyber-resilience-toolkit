@@ -1,0 +1,65 @@
+// TITLE       : Secure configuration checks ranked by impact and by the number of devices that fail them
+// ID          : CFG-MDE-02
+// CATEGORY    : 07-secure-configuration
+// QUESTION    : Which secure configuration checks fail on the most devices, and which of them weigh most?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmSecureConfigurationAssessment, DeviceTvmSecureConfigurationAssessmentKB, DeviceInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability Management.
+//               A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Most configuration gaps are not one-off mistakes on a single machine. They come from a
+//               baseline that never set the value, or from a policy that was switched off for a whole group.
+//               One change in the right baseline closes the gap on every device at once. NSM ICT Security
+//               Principles 2.3.4 asks for standard security configurations; this query shows which standard
+//               settings are missing across the estate, so that the fix can be made once, centrally.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./07-secure-configuration/mde-secure-configuration-top-gaps.kql
+// PARAMETERS  : deviceAge - count only devices that reported to DeviceInfo within this period. Default 7 days.
+// HOW TO READ : One row per check that fails on at least one device. FailingDevices and ApplicableDevices count
+//               devices where the check applies; FailingPercent is the share that fails. ConfigurationImpact
+//               is the rated impact on the configuration score (1 to 10). RemediationOptions says how to fix
+//               it. A check with a high impact and a high FailingPercent is a missing baseline setting, not a
+//               device problem.
+// NEXT STEP   : Take the top ten rows to the owners of the baselines (Intune, Group Policy, Configuration
+//               Manager). For each, decide: add the setting to the baseline, or record an exception with a
+//               reason and an expiry date. Set a date for the change. Re-run after the change and keep both
+//               results as evidence for the tasks "Remove unnecessary exposure" and "Establish continuous
+//               security validation".
+// MAPS TO     : Plan: reduce-exposure, validate-security | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: PR.PS-01, ID.RA-05 | NSM: 2.3.4, 2.3.5
+// LIMITATIONS : The assessment table holds the current state of each check, so there is no lookback filter and
+//               no history. The DeviceTvm tables exist only in Defender XDR advanced hunting and return no rows
+//               in Microsoft Sentinel. Devices that are not onboarded, and devices that have not reported to
+//               DeviceInfo within deviceAge, are not counted. The checks are Microsoft's; your own baseline may
+//               set more or different values.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsecureconfigurationassessment-table (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsecureconfigurationassessmentkb-table (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema
+// VALIDATION  : schema-checked 2026-12-07
+
+let deviceAge = 7d;    // count only devices that reported in this period
+let activeDevices =
+    DeviceInfo
+    | where Timestamp > ago(deviceAge)
+    | distinct DeviceId;
+let checkInfo =
+    DeviceTvmSecureConfigurationAssessmentKB
+    | project ConfigurationId, ConfigurationName, ConfigurationImpact, RiskDescription, RemediationOptions,
+              ConfigurationBenchmarks;
+DeviceTvmSecureConfigurationAssessment
+| where DeviceId in (activeDevices)
+| where tobool(IsApplicable)
+// One row per device and check first, so that each device is counted once per check.
+| summarize Failing = max(iff(tobool(IsCompliant), 0, 1))
+            by DeviceId, ConfigurationId, ConfigurationCategory, ConfigurationSubcategory
+| summarize ApplicableDevices = count(), FailingDevices = countif(Failing == 1)
+            by ConfigurationId, ConfigurationCategory, ConfigurationSubcategory
+| where FailingDevices > 0
+| extend FailingPercent = round(100.0 * FailingDevices / ApplicableDevices, 1)
+| join kind=leftouter checkInfo on ConfigurationId
+| project ConfigurationName, ConfigurationId, ConfigurationCategory, ConfigurationSubcategory,
+          ConfigurationImpact, FailingDevices, ApplicableDevices, FailingPercent, RiskDescription,
+          RemediationOptions, ConfigurationBenchmarks
+| order by ConfigurationImpact desc, FailingDevices desc

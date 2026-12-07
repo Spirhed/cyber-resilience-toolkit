@@ -1,0 +1,43 @@
+// TITLE       : Number of applicable but not installed software updates per online device, live
+// ID          : PAT-CMP-01
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : Right now, how many applicable software updates are not installed on each online device in
+//               the collection?
+// DATA SOURCE : Configuration Manager CMPivot
+// TABLES      : SoftwareUpdate
+// PREREQS     : Configuration Manager with CMPivot. The Run CMPivot permission on the collection and Read on
+//               Inventory Reports; before version 2107 also Read on SMS Scripts and the default scope.
+//               Windows PowerShell 4 or later on the clients. Clients must be online.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : The site database shows what devices reported at their last scan. CMPivot asks the devices
+//               now, which helps when the stored state is in doubt or when you need an answer during an
+//               incident. NSM ICT Security Principles 2.3.1 asks for centrally managed practices for security
+//               updates and 3.1.1 for regular vulnerability assessments with automated tools.
+// HOW TO RUN  : Configuration Manager console > Assets and Compliance > Device Collections > right-click a
+//               collection > Start CMPivot. Start with a small pilot collection. Paste the query below the
+//               header (tools/Get-QueryText.ps1 prints it without the header).
+// PARAMETERS  : None
+// HOW TO READ : One row per online device that reports at least one applicable update that is not
+//               installed. MissingUpdates is the number of such updates. Devices with no missing update do not
+//               appear. Findings: devices with high counts, and devices you expected to be up to date.
+// NEXT STEP   : Compare with PAT-CM-01 for the same collection. If CMPivot shows updates missing that the site
+//               database does not, the scan or state reporting is behind; check PAT-CM-02. Devices that should
+//               be up to date get an owner and a check of their deployments. Evidence for the plan task
+//               reduce-exposure.
+// MAPS TO     : Plan: reduce-exposure | Scorecard: Mitigation latency | NIST CSF 2.0: ID.RA-01 | NSM: 2.3.1, 3.1.1
+// LIMITATIONS : CMPivot runs live against clients that are online in the chosen collection; offline devices
+//               are not counted. CMPivot returns data only for clients of the current site unless it runs
+//               from the central administration site. Learn does not list the properties of the
+//               SoftwareUpdate entity, so this query only counts rows and does not separate security updates
+//               from other updates. The results pane has a size limit; use smaller collections for large
+//               estates.
+// SOURCES     :
+//   - https://learn.microsoft.com/intune/configmgr/core/servers/manage/cmpivot-overview (retrieved 2026-12-07) - entity SoftwareUpdate, a software update applicable but not installed on the device; operators and aggregation functions
+//   - https://learn.microsoft.com/intune/configmgr/core/servers/manage/cmpivot (retrieved 2026-12-07) - how to start CMPivot, query by device, results limit; permissions by version, PowerShell 4 or later on clients, current site unless central administration site
+//   - https://learn.microsoft.com/intune/configmgr/core/servers/manage/cmpivot-changes (retrieved 2026-12-07) - named aggregation in summarize, order by
+// VALIDATION  : schema-checked 2026-12-07
+
+SoftwareUpdate
+| summarize MissingUpdates = count() by Device
+| order by MissingUpdates desc

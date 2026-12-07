@@ -1,0 +1,78 @@
+// TITLE       : Certificates with short RSA keys or weak signature hashes, per device
+// ID          : CRT-MDE-02
+// CATEGORY    : 05-certificates
+// QUESTION    : Which certificates on our onboarded devices have keys shorter than 2048 bits or are signed with SHA-1, MD5 or MD2?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmCertificateInfo, DeviceInfo
+// PREREQS     : Windows devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability
+//               Management certificate inventory (a premium capability: Defender Vulnerability Management
+//               Standalone or the add-on for Defender for Endpoint Plan 2). A role that can run advanced
+//               hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A certificate is only as strong as its key and its signature. NSM measure 2.7.2 asks for
+//               recommended algorithms and key lengths, and Defender Vulnerability Management itself flags
+//               keys shorter than 2,048 bits and SHA-1 or MD5 signatures as weak. NSM and NIST both asked
+//               organisations on 3 December 2026 to speed up the move to quantum-safe cryptography. A
+//               certificate that fails today's baseline is the first to replace, and the replacement is
+//               the moment to record an owner and a renewal method.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./05-certificates/mde-certificates-weak-crypto.kql
+// PARAMETERS  : minRsaKeySize   - keys shorter than this count as short. Default 2048.
+//               weakHashPattern - regular expression for weak signature hashes. Default sha1, md5 and md2.
+//               deviceAge       - how recent the device record must be. Default 7 days.
+// HOW TO READ : One row per certificate per device. Finding is "Short key", "Weak signature hash" or both.
+//               KeySize is text in the table; the query reads it as a number. 256, 384 and 521 bits are
+//               elliptic curve key sizes and are not counted as short. A weak hash on a self-signed
+//               certificate is not counted, because trust in a self-signed certificate does not rest on its
+//               signature (the same rule as Get-CertificateInventory.ps1). IsSelfSigned means subject and
+//               issuer are equal; it is a heuristic. Rows on internet-facing devices come first.
+// NEXT STEP   : For each finding, name the owner of the system and replace the certificate with one that
+//               has an RSA key of at least 2048 bits (or an elliptic curve key) and a SHA-256 or stronger
+//               signature. Certificates from your own CA point to a CA template that still issues weak
+//               certificates: fix the template first. Record each certificate as evidence for the plan task
+//               "Begin a cryptographic inventory and PQC risk assessment" and feed the list into the PQC
+//               migration strategy.
+// MAPS TO     : Plan: inventory-cryptography, plan-pqc | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: ID.RA-01, PR.DS-02 | NSM: 2.7.2
+// LIMITATIONS : The table has no timestamp column. It is an inventory, so there is no time filter and no
+//               history. It exists only in Defender XDR advanced hunting and returns no rows in Microsoft
+//               Sentinel. The table is in preview and may change. Certificate inventory covers the local
+//               machine store on Windows devices only. Learn describes KeySize loosely ("size of the key used
+//               in the signature algorithm"), so a row can describe the issuer's key rather than the
+//               certificate's own key: confirm findings with Get-CertificateInventory.ps1 in this folder.
+//               Rows where KeySize is not a number are left out (see the comment in the query). Devices
+//               that are not onboarded, appliances and Linux key stores are not covered.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmcertificateinfo-table (retrieved 2026-12-06) - table schema, KeySize and SignatureAlgorithm descriptions, preview status
+//   - https://learn.microsoft.com/en-us/defender-vulnerability-management/tvm-certificate-inventory (retrieved 2026-12-06) - local machine store on Windows, licensing, weak key and weak signature criteria
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema
+//   - https://nsm.no/aktuelt/nsm-anbefaler-en-rask-overgang-til-kvantesikker-kryptografi (retrieved 2026-12-06) - NSM statement 3 December 2026
+//   - https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security (retrieved 2026-12-06) - NIST statement 3 December 2026
+// VALIDATION  : schema-checked 2026-12-07
+
+let minRsaKeySize = 2048;                // keys shorter than this count as short
+let weakHashPattern = @"sha1|md5|md2";   // signature hashes that count as weak (regular expression)
+let deviceAge = 7d;                      // how recent the device record must be
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(deviceAge)
+    | summarize arg_max(Timestamp, DeviceName, OSPlatform, MachineGroup, IsInternetFacing) by DeviceId
+    | project DeviceId, DeviceName, OSPlatform, MachineGroup, IsInternetFacing;
+DeviceTvmCertificateInfo
+| extend KeyBits = toint(KeySize), Algorithm = tolower(SignatureAlgorithm)
+| extend Subject = tostring(IssuedTo), Issuer = tostring(IssuedBy)
+| extend IsSelfSigned = Subject == Issuer
+// 256, 384 and 521 bits are elliptic curve key sizes, not short RSA keys.
+| extend ShortKey = isnotnull(KeyBits) and KeyBits < minRsaKeySize and KeyBits !in (256, 384, 521)
+| extend WeakHash = Algorithm matches regex weakHashPattern and not(IsSelfSigned)
+// To list rows where KeySize is not a number instead, replace the next line with: | where isnull(KeyBits)
+| where ShortKey or WeakHash
+| extend Finding = case(ShortKey and WeakHash, "Short key and weak signature hash",
+                        ShortKey, "Short key",
+                        "Weak signature hash")
+| extend ExpiresOn = todatetime(ExpirationDate)
+| join kind=leftouter latestDevice on DeviceId
+| project DeviceName, OSPlatform, MachineGroup, IsInternetFacing, Finding, SignatureAlgorithm, KeySize,
+          SubjectType, Subject, Issuer, IsSelfSigned, ExpiresOn, FriendlyName, Path, Thumbprint, DeviceId
+| order by IsInternetFacing desc, DeviceName asc

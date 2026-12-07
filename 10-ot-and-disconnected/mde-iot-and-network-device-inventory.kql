@@ -1,0 +1,65 @@
+// TITLE       : Discovered IoT, network and unclassified devices by category, type, vendor and model
+// ID          : OTL-MDE-01
+// CATEGORY    : 10-ot-and-disconnected
+// QUESTION    : Which IoT, network and unclassified devices has device discovery found, grouped by type, vendor, model and onboarding status?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceInfo
+// PREREQS     : Microsoft Defender for Endpoint with device discovery turned on, or Microsoft Defender for
+//               IoT OT sensors that report to the Defender portal. A role that can run advanced hunting
+//               queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : You cannot isolate, replace or accept the risk of equipment you have not listed. NIST SP
+//               800-82 Rev. 3 notes that OT components often stay in service for 10 to 15 years or longer,
+//               so the oldest and least visible devices are often the ones that matter most. NSM ICT
+//               Security Principles measure 2.3.10 asks organisations to reduce the risk from IoT devices,
+//               and that starts with knowing which devices are on the network and who owns them.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./10-ot-and-disconnected/mde-iot-and-network-device-inventory.kql
+// PARAMETERS  : deviceAge          - how recent the device record must be. Default 30 days.
+//               includeCategories  - DeviceCategory values to include. Default IoT, Network device,
+//                                    Unknown and (not set). Add "Endpoint" to see every device.
+// HOW TO READ : One row per combination of category, type, vendor, model and onboarding status. Devices is
+//               the number of devices in the group. ExampleDevices and Sites show up to five values each.
+//               OnboardingStatus "Unsupported" means the Defender for Endpoint sensor cannot be installed:
+//               the device depends entirely on the network around it. Category Unknown, or an empty
+//               Vendor and Model, means discovery could not identify the device. A person has to.
+// NEXT STEP   : Give every group an owner. Compare the list with the asset register for OT, building
+//               automation and other embedded systems. Send devices nobody recognises to the owner of the
+//               network segment for identification within 30 days. Unsupported and unidentified devices go
+//               into the register of systems that cannot be updated (New-UnsupportedSystemRegister.ps1),
+//               which feeds the plan task "Review supply chains, firmware and critical infrastructure".
+// MAPS TO     : Plan: review-dependencies, reassess-risk | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-01, ID.AM-08 | NSM: 1.2.3, 2.3.10
+// LIMITATIONS : Device discovery only sees networks where onboarded devices or OT sensors are present. An
+//               isolated OT network with neither is not seen at all, so an empty result does not mean that
+//               there is no OT equipment. Basic discovery mode is passive and gives less detail than
+//               Standard mode. Standard mode sends probes from onboarded devices: agree this with the OT
+//               owner before it is used near controllers (see the README). Vendor and Model are only filled
+//               in when discovery finds enough information. The query keeps the latest record per DeviceId
+//               and drops records that have been merged into another device ID.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-07) - table schema, DeviceCategory values
+//   - https://learn.microsoft.com/defender-endpoint/assess-devices (retrieved 2026-12-07) - latest record per device, merged devices, onboarding status values
+//   - https://learn.microsoft.com/defender-endpoint/device-inventory-field-reference (retrieved 2026-12-07) - meaning of Unsupported and Insufficient info
+//   - https://learn.microsoft.com/defender-endpoint/device-discovery (retrieved 2026-12-06) - Basic and Standard discovery modes
+//   - https://learn.microsoft.com/kusto/query/make-set-if-aggregation-function (retrieved 2026-12-07) - make_set_if()
+//   - https://doi.org/10.6028/NIST.SP.800-82r3 (retrieved 2026-12-06) - NIST SP 800-82 Rev. 3, OT component lifetime
+//   - https://nsm.no/advice-and-guidance/publications/nsm-ict-security-principles (retrieved 2026-12-06) - NSM ICT Security Principles 2.1, measure 2.3.10
+// VALIDATION  : schema-checked 2026-12-07
+
+let deviceAge = 30d;    // how recent the device record must be
+let includeCategories = dynamic(["IoT", "Network device", "Unknown", "(not set)"]);    // DeviceCategory values to include
+DeviceInfo
+| where Timestamp > ago(deviceAge)
+| summarize arg_max(Timestamp, DeviceName, DeviceCategory, DeviceType, Vendor, Model, OnboardingStatus, Site,
+                    MergedToDeviceId) by DeviceId
+| where isempty(MergedToDeviceId)
+| extend DeviceCategory = iff(isempty(DeviceCategory), "(not set)", DeviceCategory)
+| where DeviceCategory in (includeCategories)
+| summarize Devices = count(), LastSeen = max(Timestamp),
+            ExampleDevices = make_set_if(DeviceName, isnotempty(DeviceName), 5),
+            Sites = make_set_if(Site, isnotempty(Site), 5)
+            by DeviceCategory, DeviceType, Vendor, Model, OnboardingStatus
+| project DeviceCategory, DeviceType, Vendor, Model, OnboardingStatus, Devices, LastSeen, ExampleDevices, Sites
+| order by Devices desc, DeviceCategory asc, Vendor asc

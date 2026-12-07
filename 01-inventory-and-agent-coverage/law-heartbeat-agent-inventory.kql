@@ -1,0 +1,61 @@
+// TITLE       : Machines that report to the workspace, with agent type and version, flagging the retired legacy agent
+// ID          : INV-LAW-02
+// CATEGORY    : 01-inventory-and-agent-coverage
+// QUESTION    : Which machines send data to this workspace, through which agent, and which still use the retired Log Analytics agent?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : Heartbeat
+// PREREQS     : Log Analytics Reader on the workspace, or read access to the Heartbeat table.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : This is the Log Analytics view of which machines are monitored, and the input from that plane
+//               to INV-PS-02. It also finds machines on the legacy Log Analytics agent. That agent was
+//               retired on 31 August 2024; Microsoft no longer supports it and states that after 2 March
+//               2026 its data upload can stop at any time without notice (Azure Monitor documentation). A
+//               machine that still reports as Direct Agent can therefore go silent without warning. NSM
+//               3.2.5 asks the organisation to verify that monitoring works as intended.
+// HOW TO RUN  : Azure portal > Log Analytics workspace > Logs, paste the query. Or run
+//               tools/Invoke-LawQuery.ps1 -Path ./01-inventory-and-agent-coverage/law-heartbeat-agent-inventory.kql
+//               -WorkspaceId <workspace GUID> -OutputFolder ./out
+// PARAMETERS  : lookback - the window of heartbeats to read (default 7d). A machine that sent at least one
+//                          heartbeat in this window is listed.
+// HOW TO READ : One row per computer. AgentCategories lists the agent types seen: Azure Monitor Agent, Direct
+//               Agent (the legacy Log Analytics agent), SCOM Agent or SCOM Management Server.
+//               RunsLegacyAgent is true when any heartbeat came from Direct Agent; these rows come first
+//               and are findings. AgentVersions lists the agent versions reported. ComputerEnvironment is
+//               Azure or Non-Azure. AmaHeartbeats and LegacyAgentHeartbeats count heartbeats per agent in
+//               the window; both above zero means both agents run on the machine.
+// NEXT STEP   : The monitoring owner moves every machine with RunsLegacyAgent = true to the Azure Monitor
+//               Agent with data collection rules, with a date per machine, and removes the legacy agent
+//               after the new data has been checked. Save the CSV as the Log Analytics input to INV-PS-02
+//               (-LogAnalyticsPath, column Computer). The result feeds plan tasks reassess-risk and
+//               modernise-operations.
+// MAPS TO     : Plan: reassess-risk, modernise-operations | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-02, PR.PS-04 | NSM: 3.2.3, 3.2.5
+// LIMITATIONS : Lists only machines that sent a heartbeat to this workspace within lookback; run it in each
+//               workspace that receives agent data. Machines whose agent sends no heartbeat to this
+//               workspace are not visible. The legacy agent retirement does not apply to agents connected
+//               only to an on-premises System Center Operations Manager installation (SCOM Agent rows).
+//               Computer is the name the agent reports; two machines with the same name are merged.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/heartbeat (retrieved 2026-12-06) - columns TimeGenerated, Computer, Category, Version, OSType, OSName, ComputerEnvironment, _ResourceId; Category values Direct Agent, SCOM Agent, SCOM Management Server
+//   - https://learn.microsoft.com/azure/azure-monitor/agents/azure-monitor-agent-manage#verify-installation (retrieved 2026-12-06) - Category value "Azure Monitor Agent"
+//   - https://learn.microsoft.com/azure/azure-monitor/agents/azure-monitor-agent-migration (retrieved 2026-12-07) - retirement of the Log Analytics agent on 31 August 2024, data upload after 2 March 2026, SCOM exception
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 7d;   // window of heartbeats to read
+Heartbeat
+| where TimeGenerated > ago(lookback)
+| summarize LastHeartbeat = max(TimeGenerated),
+            AmaHeartbeats = countif(Category == 'Azure Monitor Agent'),
+            LegacyAgentHeartbeats = countif(Category == 'Direct Agent'),
+            AgentCategories = make_set(Category),
+            AgentVersions = make_set(Version),
+            ResourceIds = make_set(_ResourceId),
+            OSType = take_any(OSType),
+            OSName = take_any(OSName),
+            ComputerEnvironment = take_any(ComputerEnvironment)
+    by Computer
+| extend RunsLegacyAgent = LegacyAgentHeartbeats > 0
+| project Computer, LastHeartbeat, RunsLegacyAgent, AgentCategories, AgentVersions, OSType, OSName,
+          ComputerEnvironment, ResourceIds, AmaHeartbeats, LegacyAgentHeartbeats
+| order by RunsLegacyAgent desc, Computer asc

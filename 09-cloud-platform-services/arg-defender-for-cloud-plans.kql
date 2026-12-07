@@ -1,0 +1,83 @@
+// TITLE       : Microsoft Defender for Cloud plans per subscription, with the plans for platform services marked
+// ID          : CLD-ARG-10
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which Defender for Cloud plans are on in each subscription, and are the plans that protect
+//               App Service, Storage, databases, Key Vault, APIs, Resource Manager and containers among them?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : SecurityResources, ResourceContainers
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : The other items in this folder show configuration at one point in time. A Defender plan adds
+//               threat detection for a service type, for example attacks on App Service apps, misuse of
+//               Shared Access Signature tokens in Storage, or unusual access to key vaults. When a plan is off,
+//               its threat detection does not cover that service type in that subscription. NSM ICT
+//               Security Principles 3.2 asks you to establish security monitoring and 3.2.3 to decide which
+//               parts of the ICT system to monitor; NIST CSF 2.0 DE.CM-09 asks that software, runtime
+//               environments and their data are monitored.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-defender-for-cloud-plans.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters.
+// HOW TO READ : One row per plan and subscription, grouped by subscription. PricingTier is Standard when the
+//               plan is on and Free when it is off. PlatformServicePlan is Yes for AppServices,
+//               StorageAccounts, SqlServers, OpenSourceRelationalDatabases, KeyVaults, Api, Arm and Containers.
+//               Findings is a list separated by semicolons:
+//               PLATFORM_PLAN_OFF - a plan marked PlatformServicePlan is Free. If the subscription has no
+//               resources of that type, the finding can be closed with a note.
+//               DEPRECATED_PLAN_ON - the plan is deprecated but still Standard; ReplacedBy names the plans
+//               that replace it.
+//               The plan for AI services is listed under its own name but not marked, because Microsoft Learn
+//               does not give its plan name in the pricings reference. In the portal it is shown as AI
+//               services under Environment settings.
+// NEXT STEP   : For each platform service type you run (see CLD-ARG-01), check that its plan is on in the
+//               subscriptions that hold it, or record why not. Turn on the AI services plan where AI resources
+//               run (see CLD-ARG-07). Move deprecated plans to their replacements. Confirm that the alerts
+//               reach the team that handles incidents. Re-run the query on a schedule and keep the output as
+//               evidence for "Establish continuous security validation".
+// MAPS TO     : Plan: validate-security, map-exposure | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: DE.CM-09, DE.CM-06 | NSM: 3.2, 3.2.3
+// LIMITATIONS : Shows whether a plan is on, not whether its components or extensions are on, or whether the
+//               alerts are acted on. Plans can also be set on single resources; this query reads the pricing
+//               records Resource Graph returns and does not check settings per resource. Shows only
+//               subscriptions the signed-in account can read. Values may lag a recent change.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.security/pricings (retrieved 2026-12-06) - pricingTier Free or Standard, subPlan, enforce
+//   - https://learn.microsoft.com/en-us/rest/api/defenderforcloud/pricings/list (retrieved 2026-12-06) - enablementTime, deprecated, replacedBy, freeTrialRemainingTime; plan names in the example response
+//   - https://learn.microsoft.com/azure/defender-for-cloud/resource-graph-samples#sample-queries (retrieved 2026-12-06) - SecurityResources sample for microsoft.security/pricings with properties.pricingTier
+//   - https://learn.microsoft.com/azure/governance/resource-graph/samples/samples-by-category#microsoft-defender (retrieved 2026-12-06) - same sample in the Resource Graph library
+//   - https://learn.microsoft.com/en-us/azure/defender-for-cloud/defender-for-cloud-introduction (retrieved 2026-12-06) - what the App Service, Storage, Key Vault, database, API and AI services plans detect
+//   - https://learn.microsoft.com/azure/defender-for-cloud/ai-onboarding (retrieved 2026-12-07) - AI services plan under Environment settings
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - SecurityResources can be joined; one cross-table join per query
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+// VALIDATION  : schema-checked 2026-12-07
+
+SecurityResources
+| where type =~ 'microsoft.security/pricings'
+| extend Plan = name,
+         PricingTier = tostring(properties.pricingTier),
+         SubPlan = tostring(properties.subPlan),
+         Enforce = tostring(properties.enforce),
+         EnablementTime = tostring(properties.enablementTime),
+         FreeTrialRemaining = tostring(properties.freeTrialRemainingTime),
+         Deprecated = tostring(properties.deprecated),
+         ReplacedBy = tostring(properties.replacedBy)
+| extend PlatformServicePlan = iff(Plan in~ ('AppServices', 'StorageAccounts', 'SqlServers',
+                                             'OpenSourceRelationalDatabases', 'KeyVaults', 'Api', 'Arm',
+                                             'Containers'), 'Yes', 'No')
+| join kind=leftouter (
+    ResourceContainers
+    | where type =~ 'microsoft.resources/subscriptions'
+    | project SubscriptionName = name, subscriptionId
+  ) on subscriptionId
+// Each check is 1 when it is a finding.
+| extend PlatformPlanOff = iff(PlatformServicePlan == 'Yes' and PricingTier =~ 'Free', 1, 0)
+| extend DeprecatedOn = iff(Deprecated =~ 'true' and PricingTier =~ 'Standard', 1, 0)
+| extend FindingCount = PlatformPlanOff + DeprecatedOn
+| extend Findings = strcat(
+    iff(PlatformPlanOff == 1, 'PLATFORM_PLAN_OFF;', ''),
+    iff(DeprecatedOn == 1, 'DEPRECATED_PLAN_ON;', ''))
+| project SubscriptionName, SubscriptionId = subscriptionId, Plan, PlatformServicePlan, PricingTier, SubPlan,
+          Enforce, EnablementTime, FreeTrialRemaining, Deprecated, ReplacedBy, FindingCount, Findings, id
+| order by SubscriptionName asc, PlatformServicePlan desc, Plan asc, id asc

@@ -1,0 +1,56 @@
+// TITLE       : Managed identities in Azure: user-assigned identities and resources that use an identity
+// ID          : IDN-ARG-02
+// CATEGORY    : 08-identities-and-secrets
+// QUESTION    : Which user-assigned managed identities exist, which Azure resources use a managed identity,
+//               and what are their principal IDs?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources
+// PREREQS     : Reader on the subscriptions or management groups in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A managed identity is a service account that Azure manages, with no password for anyone to
+//               leak. Microsoft recommends it for services hosted in Azure. It can still hold roles like any
+//               other identity, and an identity that nobody owns can keep its access long after the need is
+//               gone. NSM ICT Security Principles 1.3 asks to identify users and their access needs; for
+//               workloads in Azure, this inventory is where that starts.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./08-identities-and-secrets/arg-managed-identity-inventory.kql
+// PARAMETERS  : None. To see one kind, add | where identityKind == 'User-assigned identity' at the end.
+// HOW TO READ : One row per user-assigned identity and per resource with an identity. identityKind tells them
+//               apart. principalId is the object ID of the identity's service principal in Microsoft Entra ID,
+//               the same value that role assignments use as principalId. It is empty for a resource that only
+//               uses user-assigned identities: their principal IDs are on the user-assigned identity rows.
+//               userAssignedIdentities holds the resource IDs of the user-assigned identities a resource uses,
+//               as property names.
+// NEXT STEP   : Give each identity an owner and a purpose. Match principalId against IDN-ARG-01 to find managed
+//               identities with privileged roles, and check that each role is needed at that scope. A
+//               user-assigned identity whose id appears in no resource's userAssignedIdentities is not in use:
+//               find out why it still exists. Add the identities to the list for "Map privileged identities,
+//               service accounts and AI agents".
+// MAPS TO     : Plan: map-identities | Scorecard: Privileged access | NIST CSF 2.0: PR.AA-01 | NSM: 1.3
+// LIMITATIONS : Covers Azure resources in the subscriptions the account can read. Shows that an identity
+//               exists, not what it can reach: access granted outside Azure role assignments, for example
+//               Microsoft Graph permissions or access inside a database, does not show here. Service principals
+//               and app registrations with secrets or certificates are covered by Get-EntraAppCredentialExpiry.ps1.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/samples/samples-by-category#general (retrieved 2026-12-07) - Microsoft sample that filters on identity and the user-assigned identity type
+//   - https://learn.microsoft.com/en-us/azure/api-management/api-management-howto-use-managed-service-identity (retrieved 2026-12-07) - identity type values and userAssignedIdentities
+//   - https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/assign-app-role-managed-identity-powershell (retrieved 2026-12-07) - principal ID of system-assigned (identity) and user-assigned (properties) identities
+//   - https://learn.microsoft.com/en-us/azure/service-fabric/concepts-managed-identity (retrieved 2026-12-07) - principal ID is the service principal object ID used for role assignments
+//   - https://learn.microsoft.com/en-us/entra/architecture/secure-service-accounts (retrieved 2026-12-07) - managed identities recommended for services hosted in Azure
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| extend identityType = tostring(identity.type)
+| where identityType has 'SystemAssigned' or identityType has 'UserAssigned'
+    or type =~ 'microsoft.managedidentity/userassignedidentities'
+| extend isUserAssignedIdentity = type =~ 'microsoft.managedidentity/userassignedidentities'
+| extend identityKind = case(
+    isUserAssignedIdentity, 'User-assigned identity',
+    identityType has 'SystemAssigned' and identityType has 'UserAssigned', 'Resource with system- and user-assigned',
+    identityType has 'SystemAssigned', 'Resource with system-assigned',
+    'Resource with user-assigned')
+| extend principalId = iff(isUserAssignedIdentity, tostring(properties.principalId), tostring(identity.principalId))
+| project identityKind, name, type, identityType, principalId,
+          userAssignedIdentities = identity.userAssignedIdentities, subscriptionId, resourceGroup, location, id
+| order by identityKind asc, type asc, name asc

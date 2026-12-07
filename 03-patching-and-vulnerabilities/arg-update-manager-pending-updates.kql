@@ -1,0 +1,74 @@
+// TITLE       : Pending updates per machine from the latest Azure Update Manager assessment
+// ID          : PAT-ARG-01
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : Which Azure VMs and Arc-enabled servers have critical or security updates pending, and how
+//               fresh is the assessment that says so?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : patchassessmentresources
+// PREREQS     : Azure VMs, or servers in other locations connected through Azure Arc, that Azure Update
+//               Manager assesses (periodic assessment or an on-demand check). Reader on the subscriptions
+//               in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A pending security update is a known weakness with a known fix. NSM ICT Security
+//               Principles 2.3.1 asks for centrally managed practices for security updates, and NIST CSF 2.0
+//               ID.RA-01 asks that vulnerabilities in assets are identified and recorded. Update Manager
+//               already holds this assessment for every machine it reaches. This query turns it into a work
+//               list with the most urgent machines first.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./03-patching-and-vulnerabilities/arg-update-manager-pending-updates.kql
+// PARAMETERS  : The stale threshold is written inline, because the Resource Graph language reference does not
+//               list the let statement. Change the number on the line marked staleAfterDays. Default 3 days.
+// HOW TO READ : One row per machine that has an assessment record. Critical and Security are the numbers of
+//               pending updates in those classifications. OtherPending is the sum of all other
+//               classifications. AssessedAt and AssessmentAgeDays show how fresh the numbers are. Stale is
+//               true when the assessment is older than the threshold, and then the counts can be out of
+//               date. RebootPending true means the machine must restart to finish an installation.
+//               Findings: Critical or Security above zero, Stale true, RebootPending true, and any text in
+//               AssessmentErrors.
+// NEXT STEP   : Give every machine with Critical or Security above zero an owner and an install date that
+//               fits your target time. A machine that cannot be updated in time gets a recorded exception
+//               with an interim control (for example tighter network access) and a review date. Restart the
+//               machines with RebootPending true. Keep the output: it is evidence for the plan task
+//               reduce-exposure, and the age of open findings feeds the Mitigation latency indicator.
+// MAPS TO     : Plan: reduce-exposure | Scorecard: Mitigation latency | NIST CSF 2.0: ID.RA-01, PR.PS-02 |
+//               NSM: 2.3.1, 3.1.1
+// LIMITATIONS : Resource Graph keeps assessment results for 7 days, so a machine with no assessment in that
+//               period does not appear at all. Use PAT-ARG-02 to find those machines. The counts come from
+//               the update service the machine uses (Windows Update or WSUS, or the Linux package manager),
+//               so they only include updates that source offers to the machine. Classification names come
+//               from the OS vendor; where the vendor gives none, updates are counted as Updates (Windows) or
+//               Other (Linux). Machines that are neither Azure VMs nor Arc-enabled are not covered: use
+//               PAT-MDE-01, the Configuration Manager items or Get-InstalledUpdateHistory.ps1 for them.
+// SOURCES     :
+//   - https://learn.microsoft.com/azure/update-manager/query-logs (retrieved 2026-12-06) - patchassessmentresources record types, properties and 7-day history
+//   - https://learn.microsoft.com/azure/update-manager/sample-query-logs (retrieved 2026-12-06) - sample query and the keys of availablePatchCountByClassification
+//   - https://learn.microsoft.com/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - supported tables and operators
+//   - https://learn.microsoft.com/azure/azure-arc/servers/resource-graph-samples (retrieved 2026-12-07) - coalesce in Resource Graph samples
+//   - https://learn.microsoft.com/sql/sql-server/azure-arc/troubleshoot-extension?view=sql-server-ver17#identify-extensions-missing-updates (retrieved 2026-12-07) - Resource Graph sample that uses datetime_diff() and now()
+// VALIDATION  : schema-checked 2026-12-07
+
+patchassessmentresources
+| where type !has "softwarepatches"
+| extend prop = parse_json(properties)
+| extend counts = prop.availablePatchCountByClassification
+| extend Machine = tostring(split(id, "/")[8]),
+         ResourceGroup = tostring(split(id, "/")[4]),
+         MachineType = iff(tostring(split(id, "/")[6]) =~ "microsoft.hybridcompute", "Arc-enabled server", "Azure VM"),
+         MachineId = tolower(substring(id, 0, indexof(tolower(id), "/patchassessmentresults"))),
+         OS = tostring(prop.osType),
+         PatchService = tostring(prop.patchServiceUsed),
+         AssessedAt = todatetime(prop.lastModifiedDateTime),
+         RebootPending = tobool(prop.rebootPending),
+         Critical = coalesce(toint(counts.critical), 0),
+         Security = coalesce(toint(counts.security), 0),
+         OtherPending = coalesce(toint(counts.updateRollup), 0) + coalesce(toint(counts.featurePack), 0)
+                        + coalesce(toint(counts.servicePack), 0) + coalesce(toint(counts.definition), 0)
+                        + coalesce(toint(counts.updates), 0) + coalesce(toint(counts.tools), 0)
+                        + coalesce(toint(counts.other), 0),
+         AssessmentErrors = tostring(prop.errorDetails)
+| extend AssessmentAgeDays = datetime_diff('day', now(), AssessedAt)
+| extend Stale = AssessmentAgeDays > 3    // staleAfterDays: change 3 to your own threshold
+| project Machine, MachineType, ResourceGroup, OS, Critical, Security, OtherPending, RebootPending, AssessedAt,
+          AssessmentAgeDays, Stale, PatchService, AssessmentErrors, MachineId, id
+| order by Critical desc, Security desc, AssessmentAgeDays desc

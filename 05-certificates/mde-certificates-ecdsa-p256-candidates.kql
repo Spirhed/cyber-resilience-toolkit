@@ -1,0 +1,80 @@
+// TITLE       : Candidate ECDSA P-256 certificates, CA and end entity separately
+// ID          : CRT-MDE-05
+// CATEGORY    : 05-certificates
+// QUESTION    : Which certificates on our onboarded devices may use an ECDSA P-256 key or be signed by an ECDSA CA, so that we can check them before Chrome stops trusting P-256 CA keys?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmCertificateInfo, DeviceInfo
+// PREREQS     : Windows devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability
+//               Management certificate inventory (a premium capability: Defender Vulnerability Management
+//               Standalone or the add-on for Defender for Endpoint Plan 2). A role that can run advanced
+//               hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : From 15 March 2027 Chrome intends to stop trusting CA keys that use ECDSA P-256. Sites whose
+//               certificates chain to such a CA need a new certificate before that date. Chrome also
+//               encourages moving server keys away from P-256 and adopting hybrid ML-KEM key agreement
+//               (X25519MLKEM768). The announcement concerns CAs trusted by default in Chrome. Separately,
+//               NSM and NIST both asked on 3 December 2026 for a faster move to quantum-safe cryptography.
+//               Knowing where P-256 is used now gives you time to plan both changes.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./05-certificates/mde-certificates-ecdsa-p256-candidates.kql
+// PARAMETERS  : deviceAge - how recent the device record must be. Default 7 days.
+// HOW TO READ : This is a candidate list, not proof. The table has no curve column, and Learn describes
+//               KeySize as the size of the key used in the signature algorithm. One row per certificate
+//               (thumbprint), with the number of devices and up to 20 device names. Evidence is "Both
+//               signals" when the signature algorithm is ECDSA and KeySize is 256, and "One signal" when
+//               only one of them holds. Signal says which. For a self-signed CA (IsSelfSigned true) the
+//               signature was made with the certificate's own key, so "Both signals" on such a row points
+//               to a 256-bit elliptic curve CA key, which may be P-256. For other rows the ECDSA signature
+//               belongs to the issuing CA: check the issuer. Read CA rows first. A CA row only matters for
+//               the Chrome change if the CA is trusted by default in Chrome.
+// NEXT STEP   : Confirm each candidate with Get-CertificateInventory.ps1 (findings P256_CA_KEY and
+//               P256_LEAF_KEY) or, for TLS endpoints, Get-TlsCertificateChain.ps1 (P256_CA_IN_CHAIN), both in
+//               this folder. For a confirmed publicly trusted P-256 CA in a chain, order replacement
+//               certificates from a CA without a P-256 key well before 15 March 2027 and name the owner of
+//               each service. Record private P-256 CAs and P-256 server keys in the PQC migration strategy
+//               (plan-pqc). The list is evidence for the plan task "Begin a cryptographic inventory and PQC
+//               risk assessment".
+// MAPS TO     : Plan: inventory-cryptography, plan-pqc | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: ID.AM-08, PR.DS-02 | NSM: 2.7.1, 2.7.2
+// LIMITATIONS : The table cannot show the curve, so it cannot prove P-256; "Both signals" can also be
+//               another 256-bit curve. It cannot tell whether a CA is publicly trusted. The Chrome
+//               announcement does not say how privately installed roots are treated. The table has no
+//               timestamp column. It is an inventory, so there is no time filter and no history. It exists
+//               only in Defender XDR advanced hunting and returns no rows in Microsoft Sentinel. The table
+//               is in preview and may change. Certificate inventory covers the local machine store on
+//               Windows devices only; certificates served by appliances, load balancers and cloud services
+//               are not covered (use Get-TlsCertificateChain.ps1 against those endpoints).
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmcertificateinfo-table (retrieved 2026-12-06) - table schema, SignatureAlgorithm and KeySize descriptions, no curve column, preview status
+//   - https://learn.microsoft.com/en-us/defender-vulnerability-management/tvm-certificate-inventory (retrieved 2026-12-06) - local machine store on Windows, licensing
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema
+//   - https://blog.google/security/keeping-https-connections-safe-in-chrome/ (retrieved 2026-12-06) - Chrome plan for CA keys using ECDSA P-256 from 15 March 2027
+//   - https://nsm.no/aktuelt/nsm-anbefaler-en-rask-overgang-til-kvantesikker-kryptografi (retrieved 2026-12-06) - NSM statement 3 December 2026
+//   - https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security (retrieved 2026-12-06) - NIST statement 3 December 2026
+// VALIDATION  : schema-checked 2026-12-07
+
+let deviceAge = 7d;   // how recent the device record must be
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(deviceAge)
+    | summarize arg_max(Timestamp, DeviceName) by DeviceId
+    | project DeviceId, DeviceName;
+DeviceTvmCertificateInfo
+| extend KeyBits = toint(KeySize), Algorithm = tolower(SignatureAlgorithm)
+| extend EcdsaSignature = Algorithm contains "ecdsa", Key256 = KeyBits == 256
+| where EcdsaSignature or Key256
+| extend Subject = tostring(IssuedTo), Issuer = tostring(IssuedBy)
+| extend IsSelfSigned = Subject == Issuer
+| extend Evidence = iff(EcdsaSignature and Key256, "Both signals", "One signal")
+| extend Signal = case(EcdsaSignature and Key256, "ECDSA signature and 256-bit key",
+                       Key256, "256-bit key, signature not ECDSA",
+                       "ECDSA signature, key size not 256")
+| extend ExpiresOn = todatetime(ExpirationDate)
+| join kind=leftouter latestDevice on DeviceId
+| summarize Devices = dcount(DeviceId), SampleDevices = make_set(DeviceName, 20)
+            by SubjectType, Evidence, Signal, Subject, Issuer, IsSelfSigned, SignatureAlgorithm, KeySize,
+               ExpiresOn, Thumbprint
+| project SubjectType, Evidence, Signal, Subject, Issuer, IsSelfSigned, SignatureAlgorithm, KeySize,
+          ExpiresOn, Devices, SampleDevices, Thumbprint
+| order by SubjectType asc, Evidence asc, Devices desc

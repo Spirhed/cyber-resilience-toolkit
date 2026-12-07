@@ -1,0 +1,80 @@
+// TITLE       : Open TCP ports per server and process, from VM insights (Dependency agent)
+// ID          : EXP-LAW-01
+// CATEGORY    : 02-exposure-and-network
+// QUESTION    : Which TCP ports are open on our monitored servers, which process owns each one, and is it
+//               bound to every network interface?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : VMBoundPort
+// PREREQS     : VM insights with processes and dependencies (the Map feature) enabled, so that the
+//               Dependency agent sends data to the workspace. This collection is off by default. Log
+//               Analytics Reader on the workspace, or read access to the table.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : An open port is a service that someone can try to reach, and a port bound to every
+//               interface can be reached from every network the server is attached to. NSM ICT Security
+//               Principles 2.3.3 asks to deactivate unnecessary functionality and 2.4.1 to control access
+//               to network ports. The plan tasks reduce-exposure and review-boundaries start from a list
+//               of what actually listens, per server, not from what the build documents say.
+// HOW TO RUN  : Azure portal > Log Analytics workspace > Logs. Paste the query below the header, or run
+//               tools/Invoke-LawQuery.ps1 -Path ./02-exposure-and-network/law-vmboundport-listening-ports.kql
+//               -WorkspaceId <workspace GUID>
+// PARAMETERS  : lookback         - how far back to look. Default 14 days.
+//               managementPorts  - ports to flag, a copy of reference/management-ports.csv.
+// HOW TO READ : One row per server, process, port and protocol, with the loopback address 127.0.0.1 left
+//               out. AllInterfaces is true when the port was reported on the wildcard address 0.0.0.0 or
+//               with IsWildcardBind, which Microsoft documents as exposed over every interface of the
+//               machine. Addresses lists the specific addresses seen. LinksEstablished counts connections
+//               accepted in the window; zero means open but unused, which makes the service a candidate
+//               for removal. Findings: management ports bound to all interfaces, services the server's role
+//               does not need, and unknown processes.
+// NEXT STEP   : The server owner confirms each open port against the role of the server. Stop services
+//               that are not needed, bind the rest to the interfaces that need them, and limit who can
+//               reach them with the host firewall (Get-WindowsFirewallExposure.ps1 shows the current
+//               rules). Keep the result as evidence for reduce-exposure and review-boundaries.
+// MAPS TO     : Plan: reduce-exposure, review-boundaries | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: PR.PS-01, DE.CM-09 | NSM: 2.3.3, 2.4.1
+// LIMITATIONS : Covers only machines with the Dependency agent. Microsoft has deprecated the VM insights Map
+//               feature and the Dependency agent, and they are not supported after 30 June 2028: plan
+//               another source before then (for example Get-ListeningPort.ps1 or EXP-MDE-03). Only TCP over
+//               IPv4 is reported, so UDP services and IPv6 listeners are missing. Each record covers one
+//               minute, and the query summarises them over the lookback window, so a port that was open
+//               only briefly still appears. The table says nothing about which networks can reach the port.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/vmboundport (retrieved 2026-12-06) - table schema, Computer, Machine, ProcessName, Ip, Port, Protocol, IsWildcardBind, LinksEstablished
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/vm/vminsights-log-query (retrieved 2026-12-06) - one record per one-minute interval, TCP over IPv4 only, wildcard IP records and IsWildcardBind, sample queries excluding 127.0.0.1
+//   - https://learn.microsoft.com/azure/azure-monitor/vm/vminsights-maps-retirement (retrieved 2026-12-06) - Map feature and Dependency agent not supported after 30 June 2028
+//   - https://learn.microsoft.com/azure/azure-monitor/vm/monitor-virtual-machine-data-collection#default-data-collection (retrieved 2026-12-07) - processes and dependencies are not collected by default
+//   - https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml (retrieved 2026-12-06) - port numbers in the managementPorts table
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;     // how far back to look
+let managementPorts = datatable(Port:int, Service:string) [    // copy of reference/management-ports.csv
+    21, "FTP control",
+    22, "SSH",
+    23, "Telnet",
+    135, "RPC endpoint mapper",
+    137, "NetBIOS name service",
+    138, "NetBIOS datagram service",
+    139, "NetBIOS session service",
+    161, "SNMP",
+    389, "LDAP",
+    445, "SMB",
+    1433, "Microsoft SQL Server",
+    3389, "Remote Desktop (RDP)",
+    5900, "VNC (RFB)",
+    5985, "WinRM over HTTP",
+    5986, "WinRM over HTTPS"
+];
+VMBoundPort
+| where TimeGenerated > ago(lookback)
+| where Ip != "127.0.0.1"
+| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+            LinksEstablished = sum(LinksEstablished),
+            AllInterfaces = max(iff(Ip == "0.0.0.0" or IsWildcardBind, 1, 0)),
+            Addresses = make_set_if(Ip, Ip != "0.0.0.0", 10)
+            by Computer, Machine, ProcessName, Port, Protocol
+| join kind=leftouter managementPorts on Port
+| extend ManagementPort = isnotempty(Service), AllInterfaces = AllInterfaces == 1
+| project Computer, Port, Protocol, ProcessName, ManagementPort, ManagementService = Service, AllInterfaces,
+          Addresses, LinksEstablished, FirstSeen, LastSeen, Machine
+| order by ManagementPort desc, AllInterfaces desc, Computer asc, Port asc

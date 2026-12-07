@@ -1,0 +1,60 @@
+// TITLE       : Devices that discovery sees but the Defender for Endpoint sensor cannot protect
+// ID          : OTL-MDE-02
+// CATEGORY    : 10-ot-and-disconnected
+// QUESTION    : Which devices on our networks are seen by device discovery but cannot run the Defender for Endpoint sensor, or cannot yet be classified?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceInfo
+// PREREQS     : Microsoft Defender for Endpoint with device discovery turned on, or Microsoft Defender for
+//               IoT OT sensors that report to the Defender portal. A role that can run advanced hunting
+//               queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A device that cannot run the sensor gets no endpoint detection and no response action from
+//               it. Its protection is the network around it. UK NCSC asks that obsolete
+//               OT products without security updates are treated as untrusted, with compensating controls
+//               and a plan for replacement. Microsoft gives the same advice for devices with the status
+//               Unsupported: segment the network or monitor them with Defender for IoT.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./10-ot-and-disconnected/mde-unsupported-onboarding-status.kql
+// PARAMETERS  : deviceAge  - how recent the device record must be. Default 30 days.
+//               statuses   - onboarding states to list. Default Unsupported and Insufficient info. Add
+//                            "Can be onboarded" to also list devices that could run the sensor but do not.
+// HOW TO READ : One row per device, latest record only. Unsupported: the sensor does not support the device.
+//               Insufficient info: discovery could not decide, often because the device was seen only
+//               briefly. Site and DeviceType help you find the device. IsInternetFacing true on an
+//               unsupported device is the first finding to act on. To see which onboarded devices saw each
+//               device, and so which network it sits on, add "| invoke SeenBy()" before the project line
+//               and SeenBy to the project list.
+// NEXT STEP   : For each unsupported device, record the owner, the network zone and the reason it cannot be
+//               protected, then decide the compensating controls: segmentation, allow-listed traffic only,
+//               monitoring with an OT sensor. Enter it in the register of systems that cannot be updated
+//               (New-UnsupportedSystemRegister.ps1) with a replacement date and a budget owner. This feeds
+//               the plan tasks "Review supply chains, firmware and critical infrastructure" and "Review
+//               segmentation, administrative access and lateral movement risk".
+// MAPS TO     : Plan: review-dependencies, review-boundaries | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-01, PR.PS-03 | NSM: 1.2.3, 2.3.10
+// LIMITATIONS : Only devices that discovery or an OT sensor has seen are listed. A network segment with no
+//               onboarded device and no OT sensor is invisible to this query. "Insufficient info" improves
+//               with Standard discovery mode, but Standard mode sends probes from onboarded devices: agree
+//               this with the OT owner before it is used near controllers (see the README). Unsupported
+//               says nothing about whether the device is still supported by its own vendor.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-07) - table schema
+//   - https://learn.microsoft.com/defender-endpoint/assess-devices (retrieved 2026-12-07) - onboarding status values, latest record per device, SeenBy example
+//   - https://learn.microsoft.com/defender-endpoint/device-inventory-field-reference (retrieved 2026-12-07) - meaning of Unsupported and Insufficient info, compensating controls
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-seenby-function (retrieved 2026-12-06) - SeenBy() function
+//   - https://learn.microsoft.com/defender-endpoint/device-discovery (retrieved 2026-12-06) - Basic and Standard discovery modes
+//   - https://www.ncsc.gov.uk/collection/operational-technology/secure-connectivity/principle-1 (retrieved 2026-12-06) - obsolete products treated as untrusted, replacement plan
+// VALIDATION  : schema-checked 2026-12-07
+
+let deviceAge = 30d;                                            // how recent the device record must be
+let statuses = dynamic(["Unsupported", "Insufficient info"]);   // onboarding states to list
+DeviceInfo
+| where Timestamp > ago(deviceAge)
+| summarize arg_max(Timestamp, DeviceName, OnboardingStatus, DeviceCategory, DeviceType, DeviceSubtype, Vendor,
+                    Model, OSPlatform, OSVersion, OSDistribution, Site, IsInternetFacing, MergedToDeviceId) by DeviceId
+| where isempty(MergedToDeviceId)
+| where OnboardingStatus in (statuses)
+| project LastSeen = Timestamp, DeviceName, OnboardingStatus, IsInternetFacing, DeviceCategory, DeviceType,
+          DeviceSubtype, Vendor, Model, OSPlatform, OSVersion, OSDistribution, Site, DeviceId
+| order by IsInternetFacing desc, OnboardingStatus desc, DeviceCategory asc, Vendor asc, DeviceName asc

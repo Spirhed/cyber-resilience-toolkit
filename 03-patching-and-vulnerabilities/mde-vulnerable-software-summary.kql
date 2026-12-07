@@ -1,0 +1,57 @@
+// TITLE       : Vulnerable software versions across all onboarded devices, ranked by exploitable CVEs and reach
+// ID          : PAT-MDE-04
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : Which software versions carry the most vulnerabilities across our devices, on how many
+//               devices, and which of them have no security update?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmSoftwareVulnerabilities, DeviceTvmSoftwareVulnerabilitiesKB
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability Management.
+//               A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Many open findings come from a few products. Fixing one software version on many devices is
+//               one change with a large effect, and software that receives no security updates must be
+//               replaced rather than patched. NIST CSF 2.0 ID.RA-01 asks that vulnerabilities are identified
+//               and recorded, PR.PS-02 that software is maintained, replaced and removed commensurate with
+//               risk, and NSM ICT Security Principles 1.2.4 asks organisations to identify the software in
+//               use.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./03-patching-and-vulnerabilities/mde-vulnerable-software-summary.kql
+// PARAMETERS  : None
+// HOW TO READ : One row per vendor, product and version. Devices is the number of devices with that version,
+//               Cves the number of distinct CVEs, ExploitAvailableCves how many have public exploit code and
+//               MaxCvss the highest score. NoSecurityUpdateCves counts CVEs that Defender tags
+//               NoSecurityUpdate. Updates lists recommended security updates where they exist. Findings: rows
+//               with ExploitAvailableCves above zero, rows with many Devices, and rows with
+//               NoSecurityUpdateCves above zero.
+// NEXT STEP   : Give each product an owner (for example an application owner rather than the server team). Plan one
+//               change per product version: update, upgrade or remove. Software with NoSecurityUpdate CVEs
+//               needs a replacement decision; record it with the end-of-support work in
+//               ../04-os-versions-and-end-of-support/. Evidence for the plan task reduce-exposure.
+// MAPS TO     : Plan: reduce-exposure | Scorecard: Mitigation latency | NIST CSF 2.0: ID.RA-01, PR.PS-02 |
+//               NSM: 1.2.4, 3.1.1
+// LIMITATIONS : Lists only software that Defender Vulnerability Management recognises and links to a CVE. The
+//               DeviceTvm tables are inventory tables without a timestamp, so there is no time filter and no
+//               history. They exist only in Defender XDR advanced hunting and return no rows in Microsoft
+//               Sentinel. Learn gives ZeroDay and NoSecurityUpdate as examples of CveTags values; other tag
+//               values are not listed. Devices that are not onboarded are not covered.
+// SOURCES     :
+//   - https://learn.microsoft.com/defender-xdr/advanced-hunting-devicetvmsoftwarevulnerabilities-table (retrieved 2026-12-06) - SoftwareVendor, SoftwareName, SoftwareVersion, CveTags examples, not available in Sentinel
+//   - https://learn.microsoft.com/defender-xdr/advanced-hunting-devicetvmsoftwarevulnerabilitieskb-table (retrieved 2026-12-06) - CvssScore, IsExploitAvailable
+// VALIDATION  : schema-checked 2026-12-07
+
+let cveFacts =
+    DeviceTvmSoftwareVulnerabilitiesKB
+    | project CveId, Cvss = todouble(CvssScore), IsExploitAvailable;
+DeviceTvmSoftwareVulnerabilities
+| join kind=leftouter cveFacts on CveId
+| summarize Devices = dcount(DeviceId),
+            Cves = dcount(CveId),
+            ExploitAvailableCves = dcountif(CveId, IsExploitAvailable == true),
+            MaxCvss = max(Cvss),
+            NoSecurityUpdateCves = dcountif(CveId, tostring(CveTags) has "NoSecurityUpdate"),
+            Updates = make_set(RecommendedSecurityUpdate, 10)
+            by SoftwareVendor, SoftwareName, SoftwareVersion
+| project SoftwareVendor, SoftwareName, SoftwareVersion, Devices, Cves, ExploitAvailableCves, MaxCvss,
+          NoSecurityUpdateCves, Updates
+| order by ExploitAvailableCves desc, Devices desc, MaxCvss desc

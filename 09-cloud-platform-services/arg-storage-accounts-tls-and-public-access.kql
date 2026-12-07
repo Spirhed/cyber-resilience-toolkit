@@ -1,0 +1,97 @@
+// TITLE       : Storage accounts that allow old TLS, anonymous blob access, HTTP, all networks or Shared Key
+// ID          : CLD-ARG-02
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which storage accounts accept TLS below 1.2, anonymous blob access, plain HTTP, traffic from
+//               all networks or Shared Key authorization?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A storage account accepts requests from any network when public network access is enabled
+//               and the firewall default action is Allow. Shared Key authorization means that anyone who holds
+//               an account key can read and write data without Microsoft Entra ID, and Microsoft documents that
+//               an account with no AllowSharedKeyAccess value permits it. Microsoft's page on the minimum TLS
+//               version says that an account with no minimum value permits TLS 1.0 or later, although the same
+//               page also says that Azure Storage supports only TLS 1.2 and 1.3. Microsoft cloud
+//               security benchmark NS-2 and DP-3 ask for network controls and encryption in transit, and NSM
+//               ICT Security Principles 2.7.2 asks for recommended algorithms.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-storage-accounts-tls-and-public-access.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters.
+// HOW TO READ : One row per storage account, most findings first. An empty value means the property is not
+//               set on the account. Findings is a list separated by semicolons:
+//               TLS_BELOW_1_2 - MinimumTlsVersion is TLS1_0 or TLS1_1, or not set (the documented default is
+//               TLS 1.0).
+//               ANON_BLOB_ACCESS_ALLOWED - AllowBlobPublicAccess is true, so containers can be made public.
+//               ANON_BLOB_ACCESS_NOT_SET - no value. Microsoft's own audit script treats this like true.
+//               HTTP_ALLOWED - SupportsHttpsTrafficOnly is false.
+//               OPEN_TO_ALL_NETWORKS - public network access is not Disabled or SecuredByPerimeter and the
+//               firewall default action is Allow or not set. Microsoft documents that storage accounts accept
+//               connections from clients on any network by default.
+//               SHARED_KEY_ALLOWED - AllowSharedKeyAccess is true or not set.
+//               The minimum TLS page now says that Azure Storage supports TLS 1.2 and 1.3, and Microsoft set
+//               3 February 2026 as the end of TLS 1.0 and 1.1 for Blob Storage, so the service may refuse old
+//               TLS whatever the setting says. The same page still says that an account without a minimum
+//               permits TLS 1.0 or later. TLS_BELOW_1_2 is still a finding: the account does not state the
+//               minimum you intend.
+// NEXT STEP   : Give every account with findings an owner and a date. Set the minimum TLS version to TLS1_2
+//               and AllowBlobPublicAccess to false unless a documented use needs anonymous access. Before you
+//               turn off Shared Key, find the clients that still use it (the Microsoft page on preventing
+//               Shared Key authorization shows how). Restrict networks with the firewall or a private endpoint
+//               and check the result with CLD-ARG-08. Keep the CSV as evidence for "Map all internet-exposed
+//               infrastructure"; the TLS column feeds "Begin a cryptographic inventory".
+// MAPS TO     : Plan: map-exposure, inventory-cryptography | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.IR-01, PR.DS-02, PR.AA-01 | NSM: 2.2, 2.6, 2.7.2
+// LIMITATIONS : Shows only accounts in subscriptions the signed-in account can read. AllowBlobPublicAccess
+//               only permits public containers; the query does not see the access level of each container.
+//               It does not show IP rules, virtual network rules or private endpoints (see CLD-ARG-08), and it
+//               does not show which clients actually use Shared Key, SAS tokens or old TLS; only logs show
+//               that. The minimum TLS setting applies to Blob, Data Lake, Queue and Table Storage, not to Azure
+//               Files. Values come from the resource provider and may lag a recent change.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.storage/storageaccounts (retrieved 2026-12-06) - property names, allowed values, default interpretation of unset values
+//   - https://learn.microsoft.com/en-us/azure/storage/common/shared-key-authorization-prevent (retrieved 2026-12-06) - Shared Key is permitted when AllowSharedKeyAccess is null or true
+//   - https://learn.microsoft.com/en-us/azure/storage/blobs/anonymous-read-access-prevent (retrieved 2026-12-06) - AllowBlobPublicAccess, null value, Microsoft audit script
+//   - https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-minimum-version (retrieved 2026-12-07) - TLS 1.0 is permitted when the minimum is not set; Azure Storage supports TLS 1.2 and 1.3; applies to Blob, Data Lake, Queue and Table Storage, not Azure Files
+//   - https://learn.microsoft.com/azure/storage/common/storage-network-security-set-default-access (retrieved 2026-12-07) - storage accounts accept connections from clients on any network by default
+//   - https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-migrate-to-tls2 (retrieved 2026-12-06) - end of TLS 1.0 and 1.1 for Blob Storage on 3 February 2026
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - supported operators in Resource Graph
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+//   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-network-security (retrieved 2026-12-06) - NS-2 Secure cloud native services with network controls
+//   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-data-protection (retrieved 2026-12-06) - DP-3 Encrypt sensitive data in transit
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.storage/storageaccounts'
+| extend MinimumTlsVersion = tostring(properties.minimumTlsVersion),
+         AllowBlobPublicAccess = tostring(properties.allowBlobPublicAccess),
+         HttpsOnly = tostring(properties.supportsHttpsTrafficOnly),
+         PublicNetworkAccess = tostring(properties.publicNetworkAccess),
+         FirewallDefaultAction = tostring(properties.networkAcls.defaultAction),
+         FirewallBypass = tostring(properties.networkAcls.bypass),
+         AllowSharedKeyAccess = tostring(properties.allowSharedKeyAccess),
+         DefaultToEntraId = tostring(properties.defaultToOAuthAuthentication)
+// Each check is 1 when it is a finding. An unset value counts as the documented default.
+| extend TlsBelow12 = iff(MinimumTlsVersion in~ ('TLS1_0', 'TLS1_1') or isempty(MinimumTlsVersion), 1, 0)
+| extend AnonAllowed = iff(AllowBlobPublicAccess =~ 'true', 1, 0)
+| extend AnonNotSet = iff(isempty(AllowBlobPublicAccess), 1, 0)
+| extend HttpAllowed = iff(HttpsOnly =~ 'false', 1, 0)
+| extend OpenToAll = iff(PublicNetworkAccess !~ 'Disabled' and PublicNetworkAccess !~ 'SecuredByPerimeter'
+                         and (FirewallDefaultAction =~ 'Allow' or isempty(FirewallDefaultAction)), 1, 0)
+| extend SharedKey = iff(AllowSharedKeyAccess !~ 'false', 1, 0)
+| extend FindingCount = TlsBelow12 + AnonAllowed + AnonNotSet + HttpAllowed + OpenToAll + SharedKey
+| extend Findings = strcat(
+    iff(TlsBelow12 == 1, 'TLS_BELOW_1_2;', ''),
+    iff(AnonAllowed == 1, 'ANON_BLOB_ACCESS_ALLOWED;', ''),
+    iff(AnonNotSet == 1, 'ANON_BLOB_ACCESS_NOT_SET;', ''),
+    iff(HttpAllowed == 1, 'HTTP_ALLOWED;', ''),
+    iff(OpenToAll == 1, 'OPEN_TO_ALL_NETWORKS;', ''),
+    iff(SharedKey == 1, 'SHARED_KEY_ALLOWED;', ''))
+| project StorageAccount = name, ResourceGroup = resourceGroup, SubscriptionId = subscriptionId,
+          Location = location, Kind = kind, MinimumTlsVersion, AllowBlobPublicAccess, HttpsOnly,
+          PublicNetworkAccess, FirewallDefaultAction, FirewallBypass, AllowSharedKeyAccess,
+          DefaultToEntraId, FindingCount, Findings, id
+| order by FindingCount desc, StorageAccount asc

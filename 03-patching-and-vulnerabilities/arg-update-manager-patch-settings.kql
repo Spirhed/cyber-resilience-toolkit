@@ -1,0 +1,57 @@
+// TITLE       : Patch orchestration and assessment settings for Azure VMs and Arc-enabled servers
+// ID          : PAT-ARG-03
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : Which mechanism installs updates on each Azure VM and Arc-enabled server, and which machines
+//               have no periodic assessment?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : resources
+// PREREQS     : Reader on the subscriptions in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Tempo depends on mechanism. A machine set to Manual has automatic updates turned off, so
+//               updates arrive only if a person or another tool installs them. A machine without periodic
+//               assessment reports nothing between manual checks. NSM ICT Security Principles 2.3.1 asks for
+//               centrally managed practices for security updates, and NIST CSF 2.0 PR.PS-02 asks that
+//               software is maintained commensurate with risk. This query shows who is meant to patch each
+//               machine.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./03-patching-and-vulnerabilities/arg-update-manager-patch-settings.kql
+// PARAMETERS  : None
+// HOW TO READ : One row per Azure VM or Arc-enabled server. PatchMode values: Manual = automatic updates are
+//               off and patches are applied by hand inside the machine (Windows). AutomaticByOS = Windows
+//               Automatic Updates installs updates. ImageDefault = the image's default patching
+//               configuration (Linux). AutomaticByPlatform = Azure orchestrates installation. Empty = the
+//               property is not set on the resource. AssessmentMode AutomaticByPlatform = periodic assessment
+//               is on; ImageDefault = you control when assessments run. NeedsDecision is true when PatchMode
+//               is Manual or empty, or periodic assessment is off. Those rows are the findings.
+// NEXT STEP   : For each row with NeedsDecision true, record which process installs updates (Update Manager
+//               schedule, Configuration Manager, WSUS, another tool or no one) and who owns it. Turn on
+//               periodic assessment where you rely on Update Manager data. Machines where no process installs
+//               updates go to the exception list with an owner, an interim control and a date. Evidence for
+//               the plan tasks reduce-exposure and modernise-operations.
+// MAPS TO     : Plan: reduce-exposure, modernise-operations | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: PR.PS-02, PR.PS-01 | NSM: 2.3.1
+// LIMITATIONS : The settings describe what Azure is told, not what happens inside the machine. A machine set
+//               to Manual may be patched well by Configuration Manager or WSUS: check PAT-CM-01 or
+//               PAT-MDE-01 before you change anything. PatchMode values differ between Windows and Linux.
+//               Covers only Azure VMs and Arc-enabled servers; scale set instances are not included.
+// SOURCES     :
+//   - https://learn.microsoft.com/azure/templates/microsoft.compute/virtualmachines (retrieved 2026-12-06) - patchSettings and linuxPatchSettings, patchMode and assessmentMode values and meaning
+//   - https://learn.microsoft.com/azure/templates/microsoft.hybridcompute/machines (retrieved 2026-12-06) - osType and osProfile patchSettings for Arc-enabled servers
+//   - https://learn.microsoft.com/azure/virtual-machines/automatic-vm-guest-patching (retrieved 2026-12-06) - patch orchestration modes
+//   - https://learn.microsoft.com/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - osType property path in a sample
+// VALIDATION  : schema-checked 2026-12-07
+
+resources
+| where type =~ "microsoft.compute/virtualmachines" or type =~ "microsoft.hybridcompute/machines"
+| extend MachineType = iff(type =~ "microsoft.hybridcompute/machines", "Arc-enabled server", "Azure VM"),
+         OS = tostring(coalesce(properties.storageProfile.osDisk.osType, properties.osType)),
+         PatchMode = tostring(coalesce(properties.osProfile.windowsConfiguration.patchSettings.patchMode,
+                                       properties.osProfile.linuxConfiguration.patchSettings.patchMode)),
+         AssessmentMode = tostring(coalesce(properties.osProfile.windowsConfiguration.patchSettings.assessmentMode,
+                                            properties.osProfile.linuxConfiguration.patchSettings.assessmentMode))
+| extend PeriodicAssessment = AssessmentMode =~ "AutomaticByPlatform"
+| extend NeedsDecision = PatchMode =~ "Manual" or isempty(PatchMode) or PeriodicAssessment == false
+| project name, MachineType, resourceGroup, subscriptionId, OS, PatchMode, AssessmentMode, PeriodicAssessment,
+          NeedsDecision, id
+| order by NeedsDecision desc, PatchMode asc, name asc

@@ -1,0 +1,57 @@
+// TITLE       : Certificate count by signature algorithm, key size and subject type
+// ID          : CRT-MDE-03
+// CATEGORY    : 05-certificates
+// QUESTION    : Which signature algorithms and key sizes do the certificates on our onboarded devices use, and how many certificates and devices does each combination cover?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmCertificateInfo
+// PREREQS     : Windows devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability
+//               Management certificate inventory (a premium capability: Defender Vulnerability Management
+//               Standalone or the add-on for Defender for Endpoint Plan 2). A role that can run advanced
+//               hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : NSM (3 December 2026) asks organisations to start the move to quantum-safe cryptography now,
+//               beginning with a map of where they use cryptography, and NIST (same day) asks for the
+//               transition to be accelerated with high-risk and critical systems first. NSM measure 2.7.1
+//               asks for a crypto strategy, and 2.7.2 for recommended algorithms and key lengths. This
+//               summary is the first cut of that map for certificates: which algorithms and key sizes are
+//               in use, and how widely.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./05-certificates/mde-certificates-crypto-summary.kql
+// PARAMETERS  : None.
+// HOW TO READ : One row per combination of SubjectType (CA or end entity), SignatureAlgorithm and KeySize.
+//               Certificates counts distinct thumbprints, Instances counts certificate copies across
+//               devices, Devices counts devices. dcount() is an estimate for large numbers. Rows with SHA-1
+//               or MD5 in SignatureAlgorithm, or end-entity RSA keys under 2048 bits, are findings (see
+//               CRT-MDE-02 for the list per device). ECDSA rows with KeySize 256 are candidates for the
+//               Chrome change on P-256 CA keys (see CRT-MDE-05). Everything else is the baseline for the
+//               PQC plan: the size of the work, by algorithm.
+// NEXT STEP   : Save the result with the date. It is evidence for the plan task "Begin a cryptographic
+//               inventory and PQC risk assessment" and sets the scope of the PQC migration strategy
+//               (plan-pqc): which algorithms to replace and on how many devices. Run it again each quarter and compare the counts.
+//               Give the largest groups an owner first.
+// MAPS TO     : Plan: inventory-cryptography, plan-pqc | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: ID.AM-08, PR.DS-02 | NSM: 2.7.1, 2.7.2
+// LIMITATIONS : The table has no timestamp column. It is an inventory, so there is no time filter and no
+//               history. It exists only in Defender XDR advanced hunting and returns no rows in Microsoft
+//               Sentinel. The table is in preview and may change. Certificate inventory covers the local
+//               machine store on Windows devices only. A certificate in a store is not necessarily in use.
+//               Read CA and end-entity rows separately. Learn describes KeySize loosely ("size of the key
+//               used in the signature algorithm"), and there is no column for the elliptic curve.
+//               Certificates in application stores, appliances and cloud services are not counted.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmcertificateinfo-table (retrieved 2026-12-06) - table schema, SubjectType, SignatureAlgorithm and KeySize descriptions, preview status
+//   - https://learn.microsoft.com/en-us/defender-vulnerability-management/tvm-certificate-inventory (retrieved 2026-12-06) - local machine store on Windows, licensing
+//   - https://nsm.no/aktuelt/nsm-anbefaler-en-rask-overgang-til-kvantesikker-kryptografi (retrieved 2026-12-06) - NSM statement 3 December 2026
+//   - https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security (retrieved 2026-12-06) - NIST statement 3 December 2026
+// VALIDATION  : schema-checked 2026-12-07
+
+DeviceTvmCertificateInfo
+| extend ExpiresOn = todatetime(ExpirationDate)
+| summarize Certificates = dcount(Thumbprint), Instances = count(), Devices = dcount(DeviceId),
+            ExpiredCertificates = dcountif(Thumbprint, ExpiresOn < now()),
+            EarliestExpiry = min(ExpiresOn), LatestExpiry = max(ExpiresOn)
+            by SubjectType, SignatureAlgorithm, KeySize
+| project SubjectType, SignatureAlgorithm, KeySize, Certificates, Instances, Devices, ExpiredCertificates,
+          EarliestExpiry, LatestExpiry
+| order by Instances desc

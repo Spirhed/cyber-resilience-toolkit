@@ -1,0 +1,83 @@
+// TITLE       : Processes that open listening TCP ports on onboarded Linux servers (socket bind telemetry)
+// ID          : EXP-MDE-03
+// CATEGORY    : 02-exposure-and-network
+// QUESTION    : Which processes listen on which TCP ports on our Linux servers, and are management ports
+//               among them?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceNetworkEvents, DeviceInfo
+// PREREQS     : Linux devices onboarded to Microsoft Defender for Endpoint, version 101.26091.0004 or later
+//               with the TCP socket bind telemetry enabled (rolled out gradually from October 2026). A role
+//               that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Every listening port is a service someone can try to reach. A server can listen on ports
+//               its owner does not know about, for example an agent, a database bound to all addresses or
+//               a forgotten test service. NSM ICT Security Principles 2.3.3 asks to deactivate
+//               unnecessary functionality and 2.4.1 to control access to network ports. You need the list
+//               of listeners before you can do either.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./02-exposure-and-network/mde-listening-ports.kql
+// PARAMETERS  : lookback         - how far back to look for bind events. Default 14 days.
+//               managementPorts  - ports to flag, a copy of reference/management-ports.csv.
+// HOW TO READ : One row per device, port, protocol and process that created a listening socket in the
+//               lookback window. LocalIPs shows the addresses the socket was bound to; loopback binds are
+//               left out because they cannot be reached from the network. ManagementPort is true when the
+//               port is on the management list. IsInternetFacing comes from the latest DeviceInfo record.
+//               Findings: a management port on an internet-facing device, a listener on a server whose
+//               role does not need it, or a process nobody recognises.
+// NEXT STEP   : The server owner confirms each listener against the role of the server. Stop or remove
+//               services that are not needed, and bind the rest to the interfaces that need them. Close
+//               the remaining ports at the host firewall for sources that do not need them. Keep the
+//               result as evidence for reduce-exposure and review-boundaries.
+// MAPS TO     : Plan: reduce-exposure, review-boundaries | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: PR.PS-01, DE.CM-09 | NSM: 2.3.3, 2.4.1
+// LIMITATIONS : Microsoft documents the ListeningConnectionCreated action type in the Defender for Endpoint
+//               on Linux release notes (October 2026), with a gradual rollout. It is not documented for
+//               Windows or macOS; for Windows use Get-ListeningPort.ps1 or EXP-LAW-01. An empty result can
+//               mean the feature is not active in your tenant yet. The event is written when a socket is
+//               bound, so a service that has run unchanged since before the lookback window is missing:
+//               widen lookback, or run the query again after the servers have restarted. A listening
+//               socket says nothing about who can reach it; firewalls and network security groups decide
+//               that.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-endpoint-releases (retrieved 2026-12-06) - Linux release 101.26091.0004 (October 2026): TCP socket bind telemetry, ActionType ListeningConnectionCreated in DeviceNetworkEvents, gradual rollout
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicenetworkevents-table (retrieved 2026-12-06) - table schema, LocalIP, LocalPort, LocalIPType (Loopback), Protocol, InitiatingProcessFileName
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema, OSPlatform, DeviceType, IsInternetFacing
+//   - https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml (retrieved 2026-12-06) - port numbers in the managementPorts table
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;     // how far back to look for bind events
+let managementPorts = datatable(Port:int, Service:string) [    // copy of reference/management-ports.csv
+    21, "FTP control",
+    22, "SSH",
+    23, "Telnet",
+    135, "RPC endpoint mapper",
+    137, "NetBIOS name service",
+    138, "NetBIOS datagram service",
+    139, "NetBIOS session service",
+    161, "SNMP",
+    389, "LDAP",
+    445, "SMB",
+    1433, "Microsoft SQL Server",
+    3389, "Remote Desktop (RDP)",
+    5900, "VNC (RFB)",
+    5985, "WinRM over HTTP",
+    5986, "WinRM over HTTPS"
+];
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(lookback)
+    | summarize arg_max(Timestamp, OSPlatform, DeviceType, MachineGroup, IsInternetFacing) by DeviceId;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "ListeningConnectionCreated"
+| where LocalIPType != "Loopback"
+| summarize Binds = count(), LocalIPs = make_set(LocalIP, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+            by DeviceId, DeviceName, LocalPort, Protocol, InitiatingProcessFileName
+| join kind=leftouter latestDevice on DeviceId
+| join kind=leftouter managementPorts on $left.LocalPort == $right.Port
+| extend ManagementPort = isnotempty(Service)
+| project DeviceName, OSPlatform, DeviceType, MachineGroup, IsInternetFacing, LocalPort, Protocol,
+          Process = InitiatingProcessFileName, ManagementPort, ManagementService = Service, LocalIPs, Binds,
+          FirstSeen, LastSeen, DeviceId
+| order by ManagementPort desc, IsInternetFacing desc, DeviceName asc, LocalPort asc

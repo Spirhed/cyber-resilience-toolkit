@@ -1,0 +1,95 @@
+// TITLE       : Live operating system caption on online clients, with Microsoft end-of-support dates
+// ID          : OSV-CMP-01
+// CATEGORY    : 04-os-versions-and-end-of-support
+// QUESTION    : Which operating system do the online clients in a collection run right now, and when do security updates end for it?
+// DATA SOURCE : Configuration Manager CMPivot
+// TABLES      : OperatingSystem
+// PREREQS     : Configuration Manager current branch with CMPivot. The Run CMPivot permission on the
+//               collection and Read on Inventory Reports; before version 2107 also Read on SMS Scripts and
+//               the default scope. Windows PowerShell 4 or later on the clients. Clients online at the time
+//               of the query.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Inventory can be days or weeks old, and machines that are rebuilt or upgraded keep their old
+//               record until the next scan. CMPivot asks the clients directly. Under Microsoft's Fixed
+//               Lifecycle Policy security updates stop at the end of extended support unless a paid Extended
+//               Security Updates (ESU) program covers the product; the last ESU year for Windows Server 2012
+//               and 2012 R2 ended on 2026-10-13. Use this item to confirm a short list before you act on it.
+// HOW TO RUN  : Configuration Manager console > Assets and Compliance > Device Collections. Select a small
+//               pilot collection first, then Start CMPivot. Paste only the query lines below the header.
+// PARAMETERS  : None. CMPivot does not document let statements or datetime literals, so the dates are
+//               written into the query as text.
+// HOW TO READ : One row per online device. LifecycleProduct is matched from the caption. SecurityUpdatesEnd
+//               is the last day of security updates without ESU, as YYYY-MM-DD text, so compare it with
+//               today's date: a date in the past means the device gets no security updates unless ESU covers
+//               it, and LastEsuDate shows when ESU ends. CheckBuild means Windows 10 or 11: the caption does
+//               not hold the version, so use cm-os-end-of-support.sql or Get-OsSupportStatus.ps1 for those.
+//               Rows are sorted by SecurityUpdatesEnd, so the oldest come first.
+// NEXT STEP   : Confirm that every device with a past SecurityUpdatesEnd is in the register of unsupported
+//               systems with an owner, isolation, compensating controls and a replacement date. The result is
+//               evidence for the tasks "Reassess the organisation's cyber risk" and "Review supply chains,
+//               firmware and critical infrastructure".
+// MAPS TO     : Plan: reassess-risk, review-dependencies | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-08, PR.PS-02 | NSM: 1.2.4, 2.3.1
+// LIMITATIONS : CMPivot runs live against clients that are online in the chosen collection. Offline devices
+//               and devices without the Configuration Manager client are not in the result. CMPivot returns
+//               data only for clients of the current site unless it runs from the central administration
+//               site. The caption can be localised, and the matching relies on the English product names.
+//               Windows 10 and 11 are not classified here. The dates are copied from Microsoft lifecycle
+//               pages read on 2026-12-06 and 2026-12-07 and kept in reference/windows-lifecycle.csv; check
+//               them before you act.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-sample-scripts (retrieved 2026-12-07) - OperatingSystem entity with Device, Caption and LastBootUpTime
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-overview (retrieved 2026-12-07) - entities, operators and scalar functions, Run CMPivot permission
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot (retrieved 2026-12-07) - how to start CMPivot on a collection, online clients only; permissions by version, PowerShell 4 or later on clients, current site unless central administration site
+//   - https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-operatingsystem (retrieved 2026-12-07) - Caption includes the product name and can be localised
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2008-r2 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2012 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2012-r2 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2016 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2019 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2022 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2025 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-7 (retrieved 2026-12-07) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-8 (retrieved 2026-12-07) - end date
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-81 (retrieved 2026-12-07) - end dates
+// VALIDATION  : schema-checked 2026-12-07
+
+OperatingSystem
+| project Device, Caption, LastBootUpTime,
+          LifecycleProduct = case(
+              Caption contains 'Server 2008 R2', 'Windows Server 2008 R2',
+              Caption contains 'Server 2012 R2', 'Windows Server 2012 R2',
+              Caption contains 'Server 2012', 'Windows Server 2012',
+              Caption contains 'Server 2016', 'Windows Server 2016',
+              Caption contains 'Server 2019', 'Windows Server 2019',
+              Caption contains 'Server 2022', 'Windows Server 2022',
+              Caption contains 'Server 2025', 'Windows Server 2025',
+              Caption contains 'Windows 8.1', 'Windows 8.1',
+              Caption contains 'Windows 8', 'Windows 8',
+              Caption contains 'Windows 7', 'Windows 7',
+              Caption contains 'Windows 10', 'CheckBuild',
+              Caption contains 'Windows 11', 'CheckBuild',
+              'NotInReference')
+| project Device, Caption, LifecycleProduct, LastBootUpTime,
+          SecurityUpdatesEnd = case(
+              LifecycleProduct == 'Windows Server 2008 R2', '2020-01-14',
+              LifecycleProduct == 'Windows Server 2012 R2', '2023-10-10',
+              LifecycleProduct == 'Windows Server 2012', '2023-10-10',
+              LifecycleProduct == 'Windows Server 2016', '2027-01-12',
+              LifecycleProduct == 'Windows Server 2019', '2029-01-09',
+              LifecycleProduct == 'Windows Server 2022', '2031-10-14',
+              LifecycleProduct == 'Windows Server 2025', '2034-11-14',
+              LifecycleProduct == 'Windows 8.1', '2023-01-10',
+              LifecycleProduct == 'Windows 8', '2016-01-12',
+              LifecycleProduct == 'Windows 7', '2020-01-14',
+              LifecycleProduct == 'CheckBuild', 'see build',
+              'not in reference'),
+          LastEsuDate = case(
+              LifecycleProduct == 'Windows Server 2008 R2', '2024-01-09',
+              LifecycleProduct == 'Windows Server 2012 R2', '2026-10-13',
+              LifecycleProduct == 'Windows Server 2012', '2026-10-13',
+              LifecycleProduct == 'Windows Server 2016', '2030-01-08',
+              LifecycleProduct == 'Windows 7', '2023-01-10',
+              '')
+| order by SecurityUpdatesEnd asc

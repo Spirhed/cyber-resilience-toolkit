@@ -1,0 +1,86 @@
+// TITLE       : Devices that Defender for Endpoint marks as internet-facing, with the port and the reason
+// ID          : EXP-MDE-01
+// CATEGORY    : 02-exposure-and-network
+// QUESTION    : Which of our onboarded devices can be reached from the internet, on which port, and does
+//               any of them expose a management port?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint. A role that can run advanced hunting
+//               queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Defender for Endpoint tags a device as internet-facing when a Microsoft external scan
+//               reaches it or when it receives incoming communication from the internet. That is evidence
+//               from outside, not from a design document. The plan task map-exposure asks for a map of all
+//               internet-exposed infrastructure, and NSM ICT Security Principles 2.4.1 asks for access
+//               control on as many network ports as possible. A management port on this list is the first
+//               thing to close.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./02-exposure-and-network/mde-internet-facing-devices.kql
+// PARAMETERS  : lookback         - how far back to look for the tag. Default 7 days, as in the query
+//                                  Microsoft documents.
+//               managementPorts  - ports to flag, a copy of reference/management-ports.csv.
+// HOW TO READ : One row per device, from its latest internet-facing record. InternetFacingReason says
+//               whether the device was found by an external scan or received incoming traffic from the
+//               internet. InternetFacingLocalIp and InternetFacingLocalPort are the address and port on the
+//               device; InternetFacingPublicScannedIp and InternetFacingPublicScannedPort are the public
+//               side that was scanned. ManagementPort is true when the local port is on the management
+//               list. Every row is a device that someone must own and explain; rows with ManagementPort
+//               come first. InternetFacingLastSeen tells you how recent the evidence is.
+// NEXT STEP   : For each device, the owner confirms whether it should be reachable from the internet.
+//               Close management ports at the perimeter or the host firewall, or move them behind a VPN or
+//               bastion host. Record the approved internet-facing services with an owner. Use the
+//               inbound-connection query EXP-MDE-02 to see who is connecting. Keep the result as evidence
+//               for map-exposure and repeat it after changes (validate-security).
+// MAPS TO     : Plan: map-exposure, reduce-exposure | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-01, PR.IR-01, DE.CM-01 | NSM: 2.4.1, 2.2.3
+// LIMITATIONS : Only onboarded devices are covered. Network devices, appliances and cloud services that
+//               do not run the sensor are not in the result. Defender removes the tag when a device has
+//               had no new events for 48 hours, but this query reads the latest tagged record in the
+//               lookback window, so a device that stopped being internet-facing a few days ago can still
+//               appear; check InternetFacingLastSeen. A device behind a load balancer or reverse proxy may
+//               not be tagged even though the service it runs is published. An empty result is not proof
+//               that nothing is exposed: run an authorised external scan as well (see README).
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-endpoint/internet-facing-devices (retrieved 2026-12-06) - internet-facing tag, AdditionalFields keys, documented query, tag removed after 48 hours without new events
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema, IsInternetFacing, AdditionalFields, DeviceType, ExposureLevel, PublicIP
+//   - https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml (retrieved 2026-12-06) - port numbers in the managementPorts table
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 7d;      // how far back to look for the internet-facing tag
+let managementPorts = datatable(Port:int, Service:string) [    // copy of reference/management-ports.csv
+    21, "FTP control",
+    22, "SSH",
+    23, "Telnet",
+    135, "RPC endpoint mapper",
+    137, "NetBIOS name service",
+    138, "NetBIOS datagram service",
+    139, "NetBIOS session service",
+    161, "SNMP",
+    389, "LDAP",
+    445, "SMB",
+    1433, "Microsoft SQL Server",
+    3389, "Remote Desktop (RDP)",
+    5900, "VNC (RFB)",
+    5985, "WinRM over HTTP",
+    5986, "WinRM over HTTPS"
+];
+DeviceInfo
+| where Timestamp > ago(lookback)
+| where IsInternetFacing
+| extend InternetFacingInfo = AdditionalFields
+| extend InternetFacingReason = extractjson("$.InternetFacingReason", InternetFacingInfo, typeof(string)),
+         InternetFacingLocalPort = extractjson("$.InternetFacingLocalPort", InternetFacingInfo, typeof(int)),
+         InternetFacingPublicScannedPort = extractjson("$.InternetFacingPublicScannedPort", InternetFacingInfo, typeof(int)),
+         InternetFacingPublicScannedIp = extractjson("$.InternetFacingPublicScannedIp", InternetFacingInfo, typeof(string)),
+         InternetFacingLocalIp = extractjson("$.InternetFacingLocalIp", InternetFacingInfo, typeof(string)),
+         InternetFacingTransportProtocol = extractjson("$.InternetFacingTransportProtocol", InternetFacingInfo, typeof(string)),
+         InternetFacingLastSeen = extractjson("$.InternetFacingLastSeen", InternetFacingInfo, typeof(datetime))
+| summarize arg_max(Timestamp, *) by DeviceId
+| join kind=leftouter managementPorts on $left.InternetFacingLocalPort == $right.Port
+| extend ManagementPort = isnotempty(Service)
+| project DeviceName, OSPlatform, DeviceType, MachineGroup, ExposureLevel, InternetFacingReason,
+          InternetFacingTransportProtocol, InternetFacingLocalIp, InternetFacingLocalPort,
+          InternetFacingPublicScannedIp, InternetFacingPublicScannedPort, ManagementPort,
+          ManagementService = Service, InternetFacingLastSeen, PublicIP, DeviceId
+| order by ManagementPort desc, InternetFacingLastSeen desc

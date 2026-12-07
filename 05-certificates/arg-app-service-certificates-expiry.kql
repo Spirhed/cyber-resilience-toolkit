@@ -1,0 +1,62 @@
+// TITLE       : App Service certificates by expiry, with renewal source
+// ID          : CRT-ARG-01
+// CATEGORY    : 05-certificates
+// QUESTION    : Which App Service certificates have expired or expire within 90 days, and how is each one renewed?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : resources (microsoft.web/certificates)
+// PREREQS     : Reader on the subscriptions or management groups in scope. For the runner, Az.Accounts and
+//               Az.ResourceGraph and a signed-in Az context (Connect-AzAccount).
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : App Service certificates secure the TLS bindings of web apps, and an expired one is an
+//               outage with a known date. The maximum lifetime of public TLS certificates falls to 100
+//               days on 15 March 2027 and 47 days on 15 March 2029 (CA/Browser Forum Baseline
+//               Requirements, section 6.3.2), so a certificate renewed by hand today must be renewed far
+//               more often soon. NSM measure 2.7.1 asks for a crypto strategy, which needs to know where
+//               certificates are and how they are renewed.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./05-certificates/arg-app-service-certificates-expiry.kql
+//               -UseTenantScope
+// PARAMETERS  : None as let statements. The expiry window (90 days) is written in the State line of the
+//               query; change the number there to look further ahead.
+// HOW TO READ : One row per App Service certificate resource. State is Expired, Expiring (within 90 days),
+//               Valid, or Unknown when the expiry date is missing. DaysLeft is negative for expired
+//               certificates. RenewalSource is "App Service managed certificate" when the certificate has a
+//               canonicalName (only managed certificates use it), "Key Vault" when it is imported from a
+//               key vault, and "Uploaded or other" when neither is set. Expired and Expiring certificates
+//               with RenewalSource "Uploaded or other" are the findings: someone renews them by hand.
+//               LifetimeDays shows how long the certificate was issued for.
+// NEXT STEP   : Give each certificate an owner. Move uploaded certificates to Key Vault with automated
+//               renewal or to App Service managed certificates where they fit. Remove certificates that
+//               no app uses. Keep the result as evidence for the plan tasks "Map all internet-exposed
+//               infrastructure" and "Begin a cryptographic inventory and PQC risk assessment".
+// MAPS TO     : Plan: map-exposure, inventory-cryptography | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: ID.AM-08, PR.AA-01 | NSM: 2.7.1, 2.7.2
+// LIMITATIONS : Covers microsoft.web/certificates resources only. It does not show whether a certificate is
+//               bound to an app; check the TLS bindings of the web apps. Key Vault certificates, Application
+//               Gateway listeners and Front Door are not covered: no documented Resource Graph property for
+//               their certificate expiry was found; see ../09-cloud-platform-services/ for Key Vault. Shows
+//               only what Azure last recorded, for the subscriptions your account can read.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/samples/alerts-samples (retrieved 2026-12-06) - Resource Graph sample for microsoft.web/certificates and properties.expirationDate
+//   - https://learn.microsoft.com/en-us/rest/api/appservice/certificates/get (retrieved 2026-12-06) - certificate properties: expirationDate, issueDate, subjectName, issuer, hostNames, thumbprint, keyVaultId, serverFarmId, canonicalName
+//   - https://learn.microsoft.com/en-us/azure/app-service/app-service-managed-certificate-changes-july-2025 (retrieved 2026-12-06) - only App Service managed certificates use canonicalName
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - supported operators and functions
+//   - https://github.com/cabforum/servercert/blob/main/docs/BR.md (retrieved 2026-12-06) - Baseline Requirements 2.3.2, section 6.3.2, maximum validity periods
+//   - https://learn.microsoft.com/sql/sql-server/azure-arc/troubleshoot-extension?view=sql-server-ver17#identify-extensions-missing-updates (retrieved 2026-12-07) - Resource Graph sample that uses datetime_diff() and now()
+// VALIDATION  : schema-checked 2026-12-07
+
+resources
+| where type =~ 'microsoft.web/certificates'
+| extend ExpiresOn = todatetime(properties.expirationDate), IssuedOn = todatetime(properties.issueDate)
+| extend DaysLeft = datetime_diff('day', ExpiresOn, now()), LifetimeDays = datetime_diff('day', ExpiresOn, IssuedOn)
+// 90 is the expiry window in days.
+| extend State = iff(isnull(ExpiresOn), 'Unknown', iff(DaysLeft < 0, 'Expired', iff(DaysLeft <= 90, 'Expiring', 'Valid')))
+| extend RenewalSource = iff(isnotempty(tostring(properties.canonicalName)), 'App Service managed certificate',
+                         iff(isnotempty(tostring(properties.keyVaultId)), 'Key Vault', 'Uploaded or other'))
+| project name, State, DaysLeft, ExpiresOn, IssuedOn, LifetimeDays, RenewalSource,
+          Subject = tostring(properties.subjectName), Issuer = tostring(properties.issuer),
+          HostNames = tostring(properties.hostNames), Thumbprint = tostring(properties.thumbprint),
+          KeyVaultId = tostring(properties.keyVaultId), ServerFarmId = tostring(properties.serverFarmId),
+          resourceGroup, subscriptionId, id
+| order by DaysLeft asc

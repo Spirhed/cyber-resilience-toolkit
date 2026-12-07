@@ -1,0 +1,68 @@
+// TITLE       : Accounts that log on with local administrator rights, and on how many devices
+// ID          : IDN-MDE-01
+// CATEGORY    : 08-identities-and-secrets
+// QUESTION    : Which accounts log on to our devices with local administrator rights, how often, and on how
+//               many devices?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceLogonEvents
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint. A role that can run advanced hunting
+//               queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : An account with local administrator rights on many devices is a path for lateral movement: one
+//               stolen credential opens all of them. A local account that is administrator on many devices
+//               often means the same account and password are set up on each of them. NSM ICT Security
+//               Principles 2.6.4 and 2.6.5 ask to minimise privileges for users and for management accounts.
+//               This query shows which accounts actually use administrator rights, and where, from the logons
+//               Defender for Endpoint records.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./08-identities-and-secrets/mde-local-admin-logons.kql
+// PARAMETERS  : lookback - how far back to look. Default 14 days.
+//               excludeDomains - account domains to leave out. Default: NT AUTHORITY, the built-in Windows
+//                                accounts.
+// HOW TO READ : One row per account. AccountKind is Local when the account domain is the device's own name,
+//               which is how logons with local accounts are recorded, and Domain or cloud otherwise. Treat it
+//               as a hint: a device whose NetBIOS name differs from the first part of its DNS name breaks the
+//               match. Local accounts are grouped by name across devices, so Domain shows (each device).
+//               Devices is the number of devices where the account logged on as local administrator, and
+//               DeviceSample lists up to 20 of them. LogonTypes shows how it logged on, for example
+//               Interactive, RemoteInteractive (Remote Desktop) or Network.
+// NEXT STEP   : Start with the accounts that have the most devices. For each, ask whether it needs
+//               administrator rights on all of them, and who owns it. A local account on many devices should
+//               have its password managed by Windows LAPS (see Get-HardeningSnapshot.ps1 in
+//               ../07-secure-configuration/) or be disabled. Compare with the members of the local
+//               Administrators group (IDN-CMP-01 or Get-LocalAdministratorMember.ps1): members that never log
+//               on can often be removed. Record the accounts you keep as input to "Map privileged identities,
+//               service accounts and AI agents" and "Review segmentation, administrative access and lateral
+//               movement risk".
+// MAPS TO     : Plan: map-identities, review-boundaries | Scorecard: Privileged access |
+//               NIST CSF 2.0: PR.AA-05 | NSM: 2.6.4, 2.6.5
+// LIMITATIONS : Shows only logons on onboarded devices within the lookback period. Advanced hunting keeps 30
+//               days of data by default. Accounts with administrator rights that did not log on in the period
+//               do not show. IsLocalAdmin says the account was a local administrator at logon, not how it got
+//               the rights (direct membership or a group). Defender for Endpoint does not collect
+//               DeviceLogonEvents on Windows 7 or Windows Server 2008 R2. Failed logons are left out.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicelogonevents-table (retrieved 2026-12-07) - table schema, IsLocalAdmin and logon types
+//   - https://learn.microsoft.com/en-us/defender-xdr/playbook-responding-ransomware-m365-defender (retrieved 2026-12-07) - IsLocalAdmin and AccountDomain compared with DeviceName to find local accounts
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-best-practices (retrieved 2026-12-07) - ActionType value LogonFailed in DeviceLogonEvents
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-overview (retrieved 2026-12-07) - data retention
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;                                 // how far back to look
+let excludeDomains = dynamic(["nt authority"]);     // account domains to leave out (lower case)
+DeviceLogonEvents
+| where Timestamp > ago(lookback)
+| where IsLocalAdmin == true
+| where ActionType != "LogonFailed"
+| where tolower(AccountDomain) !in (excludeDomains)
+// Logons with a local account carry the device's own name as AccountDomain.
+| extend HostName = tolower(tostring(split(DeviceName, ".")[0]))
+| extend AccountKind = iff(tolower(AccountDomain) == HostName, "Local", "Domain or cloud")
+// Group local accounts by name only, so the same local account on many devices shows as one row.
+| extend Domain = iff(AccountKind == "Local", "(each device)", tolower(AccountDomain))
+| summarize Devices = dcount(DeviceId), Logons = count(), LogonTypes = make_set(LogonType),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp), DeviceSample = make_set(DeviceName, 20)
+            by AccountKind, Domain, AccountName = tolower(AccountName)
+| project AccountKind, Domain, AccountName, Devices, Logons, LogonTypes, FirstSeen, LastSeen, DeviceSample
+| order by Devices desc, Logons desc

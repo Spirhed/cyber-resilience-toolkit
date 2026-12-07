@@ -1,0 +1,60 @@
+// TITLE       : Certificates that have expired or expire within 90 days, per device
+// ID          : CRT-MDE-01
+// CATEGORY    : 05-certificates
+// QUESTION    : Which certificates on our onboarded devices have expired or are about to, and on which devices?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmCertificateInfo, DeviceInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability Management
+//               certificate inventory. A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-06)
+// WHY         : An expired certificate is an outage with a known date. The maximum lifetime of public
+//               TLS certificates was cut from 398 to 200 days on 15 March 2026 and falls to 100 days on
+//               15 March 2027 and 47 days on 15 March 2029 (CA/Browser Forum Baseline Requirements,
+//               section 6.3.2). Renewal that is done by hand today will not keep up. This query shows
+//               where the manual work is.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./05-certificates/mde-certificates-expiring.kql
+// PARAMETERS  : lookahead   - how far ahead to look for expiry. Default 90 days.
+//               deviceAge   - how recent the device record must be. Default 7 days.
+// HOW TO READ : One row per certificate per device. State is Expired or Expiring. DaysLeft is negative
+//               for expired certificates. Subject and Issuer are JSON strings. SubjectType tells you
+//               whether the certificate belongs to a CA or an end entity. An expired certificate in a
+//               store is only a finding if something still uses it: check bindings before you act.
+// NEXT STEP   : Give each certificate an owner and a renewal method (automated or manual). Certificates
+//               renewed by hand go on the list for automation. Record certificates on internet-facing
+//               devices first (IsInternetFacing). The result is evidence for the plan task "Begin a
+//               cryptographic inventory and PQC risk assessment" and feeds the PQC migration strategy
+//               (plan-pqc).
+// MAPS TO     : Plan: inventory-cryptography, plan-pqc | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: ID.AM-08, PR.AA-01 | NSM: 2.7.1, 2.7.2
+// LIMITATIONS : The table has no timestamp column. It is an inventory, so there is no time filter and no
+//               history. It exists only in Defender XDR advanced hunting and returns no rows in Microsoft
+//               Sentinel. The table is in preview and may change. ExpirationDate and IssueDate are
+//               strings: rows where the date cannot be parsed are left out (see the comment in the query).
+//               Devices that are not onboarded, appliances and Linux application key stores are not
+//               covered. Use Get-CertificateInventory.ps1 in this folder for those.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmcertificateinfo-table (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema
+//   - https://github.com/cabforum/servercert/blob/main/docs/BR.md (retrieved 2026-12-06) - Baseline Requirements 2.3.2, section 6.3.2, maximum validity periods
+// VALIDATION  : schema-checked 2026-12-06
+
+let lookahead = 90d;    // how far ahead to look for expiry
+let deviceAge = 7d;     // how recent the device record must be
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(deviceAge)
+    | summarize arg_max(Timestamp, DeviceName, OSPlatform, MachineGroup, IsInternetFacing) by DeviceId;
+DeviceTvmCertificateInfo
+| extend ExpiresOn = todatetime(ExpirationDate), IssuedOn = todatetime(IssueDate)
+// To list rows where the expiry date could not be parsed, replace the next line with: | where isnull(ExpiresOn)
+| where isnotnull(ExpiresOn)
+| where ExpiresOn < now() + lookahead
+| extend DaysLeft = datetime_diff('day', ExpiresOn, now())
+| extend State = iff(DaysLeft < 0, "Expired", "Expiring")
+| join kind=leftouter latestDevice on DeviceId
+| project DeviceName, OSPlatform, MachineGroup, IsInternetFacing, State, DaysLeft, ExpiresOn, IssuedOn,
+          Subject = tostring(IssuedTo), Issuer = tostring(IssuedBy), FriendlyName, Path, SubjectType,
+          SignatureAlgorithm, KeySize, ExtendedKeyUsage, Thumbprint, DeviceId
+| order by DaysLeft asc

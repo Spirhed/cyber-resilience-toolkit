@@ -1,0 +1,76 @@
+// TITLE       : Valid certificates with a long lifetime or a self-signed subject, per certificate
+// ID          : CRT-MDE-04
+// CATEGORY    : 05-certificates
+// QUESTION    : Which valid certificates on our onboarded devices live longer than our lifetime threshold, or are self-signed, and on how many devices is each one?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmCertificateInfo, DeviceInfo
+// PREREQS     : Windows devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability
+//               Management certificate inventory (a premium capability: Defender Vulnerability Management
+//               Standalone or the add-on for Defender for Endpoint Plan 2). A role that can run advanced
+//               hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : The maximum lifetime of public TLS certificates was cut from 398 to 200 days on 15 March
+//               2026 and falls to 100 days on 15 March 2027 and 47 days on 15 March 2029 (CA/Browser Forum
+//               Baseline Requirements, section 6.3.2). A public CA cannot issue a TLS server certificate
+//               that lives for years, so such a certificate comes from a private CA, was made by hand, or
+//               is old. A self-signed end-entity certificate has to be trusted on each system that uses
+//               it. Both kinds need an owner and a renewal method, and both slow down any change of
+//               algorithm, including the move to quantum-safe cryptography that a crypto strategy (NSM
+//               measure 2.7.1) has to plan for.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./05-certificates/mde-certificates-long-lived-and-self-signed.kql
+// PARAMETERS  : maxValidityDays - lifetimes longer than this are flagged. Default 398, the public maximum
+//                                 before 15 March 2026. Set 200 to compare with the public maximum since then.
+//               deviceAge       - how recent the device record must be. Default 7 days.
+// HOW TO READ : One row per certificate (thumbprint), with the number of devices that hold it and up to 20
+//               device names. Finding is "Long-lived", "Self-signed" or both. LifetimeDays runs from the
+//               issue date to the expiry date. Read SubjectType first: root CA certificates are long-lived
+//               and self-signed by design, so CA rows are context, not findings. End-entity rows are the
+//               findings. IsSelfSigned compares subject and issuer and is a heuristic; the certificate
+//               inventory page in the Defender portal has a "Self-signed" filter to confirm it.
+// NEXT STEP   : For each end-entity row, find the service that uses the certificate and its owner. Decide
+//               whether it moves to a CA with automated renewal or is retired. Record the decision as
+//               evidence for the plan task "Begin a cryptographic inventory and PQC risk assessment"; the
+//               list of certificates that cannot be renewed automatically is input to the PQC migration
+//               strategy (plan-pqc).
+// MAPS TO     : Plan: inventory-cryptography, plan-pqc | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: ID.AM-08, PR.AA-01 | NSM: 2.7.1, 2.7.2
+// LIMITATIONS : Expired certificates are left out; use CRT-MDE-01 for those. The table has no timestamp
+//               column. It is an inventory, so there is no time filter and no history. It exists only in
+//               Defender XDR advanced hunting and returns no rows in Microsoft Sentinel. The table is in
+//               preview and may change. Certificate inventory covers the local machine store on Windows
+//               devices only. IssueDate and ExpirationDate are strings: rows where either date cannot be
+//               parsed are left out. A certificate in a store is not necessarily in use.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmcertificateinfo-table (retrieved 2026-12-06) - table schema, SubjectType, IssueDate and ExpirationDate, preview status
+//   - https://learn.microsoft.com/en-us/defender-vulnerability-management/tvm-certificate-inventory (retrieved 2026-12-06) - local machine store on Windows, licensing, self-signed filter
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema
+//   - https://github.com/cabforum/servercert/blob/main/docs/BR.md (retrieved 2026-12-06) - Baseline Requirements 2.3.2, section 6.3.2, maximum validity periods
+// VALIDATION  : schema-checked 2026-12-07
+
+let maxValidityDays = 398;   // lifetimes longer than this are flagged
+let deviceAge = 7d;          // how recent the device record must be
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(deviceAge)
+    | summarize arg_max(Timestamp, DeviceName) by DeviceId
+    | project DeviceId, DeviceName;
+DeviceTvmCertificateInfo
+| extend ExpiresOn = todatetime(ExpirationDate), IssuedOn = todatetime(IssueDate)
+| where isnotnull(ExpiresOn) and isnotnull(IssuedOn)
+| where ExpiresOn >= now()
+| extend LifetimeDays = datetime_diff('day', ExpiresOn, IssuedOn)
+| extend Subject = tostring(IssuedTo), Issuer = tostring(IssuedBy)
+| extend IsSelfSigned = Subject == Issuer, IsLongLived = LifetimeDays > maxValidityDays
+| where IsLongLived or IsSelfSigned
+| extend Finding = case(IsLongLived and IsSelfSigned, "Long-lived and self-signed",
+                        IsLongLived, "Long-lived",
+                        "Self-signed")
+| join kind=leftouter latestDevice on DeviceId
+| summarize Devices = dcount(DeviceId), SampleDevices = make_set(DeviceName, 20)
+            by SubjectType, Finding, Thumbprint, Subject, Issuer, LifetimeDays, IssuedOn, ExpiresOn,
+               SignatureAlgorithm, KeySize
+| project SubjectType, Finding, Subject, Issuer, LifetimeDays, IssuedOn, ExpiresOn, SignatureAlgorithm,
+          KeySize, Devices, SampleDevices, Thumbprint
+| order by SubjectType asc, Finding asc, Devices desc

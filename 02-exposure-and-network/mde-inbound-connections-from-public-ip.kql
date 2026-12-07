@@ -1,0 +1,80 @@
+// TITLE       : Inbound contact from public IP addresses to onboarded devices, per device and local port
+// ID          : EXP-MDE-02
+// CATEGORY    : 02-exposure-and-network
+// QUESTION    : Which devices receive connection attempts or external scans from the internet, on which
+//               ports, and from how many addresses?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceNetworkEvents
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint. A role that can run advanced hunting
+//               queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Design documents say what should be reachable from the internet. Traffic seen on the
+//               device shows what actually reaches it, including ports that are on no diagram. The plan
+//               task map-exposure asks for a map of internet-exposed infrastructure, and NSM ICT Security
+//               Principles 2.4.1 asks for access control on network ports. This query gives the evidence
+//               per port, so the owner can decide which ports to close.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./02-exposure-and-network/mde-inbound-connections-from-public-ip.kql
+// PARAMETERS  : lookback         - how far back to look. Default 14 days.
+//               managementPorts  - ports to flag, a copy of reference/management-ports.csv.
+// HOW TO READ : One row per device, local port, protocol and action type. ActionType tells you what was
+//               seen. InboundInternetScanInspected: a Microsoft external scan reached the device (for UDP
+//               the host was reachable even if no connection was set up, for example because the host
+//               firewall dropped it). ConnectionAttempt: a remote address tried to open a TCP connection
+//               (SYN). ConnectionAcknowledged: the device accepted a TCP connection (SYN/ACK).
+//               ConnectionAcknowledged on a management port means the port is open to the internet and
+//               is the most urgent finding. RemoteIPs is the number of distinct public source addresses;
+//               a high number on a port nobody expects is a sign of scanning.
+// NEXT STEP   : The device owner confirms which ports must be reachable from the internet. Close the rest
+//               at the perimeter firewall or the host firewall, and move management access behind a VPN
+//               or bastion host. Compare with EXP-MDE-01 and with the external scan. Keep the result as
+//               evidence for map-exposure and repeat after the change (validate-security).
+// MAPS TO     : Plan: map-exposure, reduce-exposure | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: DE.CM-01, PR.IR-01 | NSM: 2.4.1, 3.2.3
+// LIMITATIONS : Learn documents ConnectionAttempt and ConnectionAcknowledged on the device discovery page,
+//               as events recorded when a device that is not onboarded contacts an onboarded one. The query
+//               uses them only when the remote address is public. Traffic that is translated or proxied on
+//               the way in (NAT, load balancer, reverse proxy) shows the private address of the middle box,
+//               not the internet source, and is not in the result. Events with RemoteIPType
+//               FourToSixMapping are left out. Process information is only available for TCP. Only
+//               onboarded devices are covered. An empty result does not prove that no port is open: run an
+//               authorised external scan as well (see README).
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicenetworkevents-table (retrieved 2026-12-06) - table schema, LocalPort, Protocol, RemoteIP, RemoteIPType values (Public, Private, FourToSixMapping and others)
+//   - https://learn.microsoft.com/en-us/defender-endpoint/internet-facing-devices (retrieved 2026-12-06) - ActionType InboundInternetScanInspected for TCP and UDP, process information only for TCP
+//   - https://learn.microsoft.com/defender-endpoint/assess-devices#use-advanced-hunting-on-discovered-devices (retrieved 2026-12-06) - ActionType ConnectionAttempt (SYN) and ConnectionAcknowledged (SYN/ACK)
+//   - https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml (retrieved 2026-12-06) - port numbers in the managementPorts table
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;     // how far back to look
+let managementPorts = datatable(Port:int, Service:string) [    // copy of reference/management-ports.csv
+    21, "FTP control",
+    22, "SSH",
+    23, "Telnet",
+    135, "RPC endpoint mapper",
+    137, "NetBIOS name service",
+    138, "NetBIOS datagram service",
+    139, "NetBIOS session service",
+    161, "SNMP",
+    389, "LDAP",
+    445, "SMB",
+    1433, "Microsoft SQL Server",
+    3389, "Remote Desktop (RDP)",
+    5900, "VNC (RFB)",
+    5985, "WinRM over HTTP",
+    5986, "WinRM over HTTPS"
+];
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "InboundInternetScanInspected"
+     or (ActionType in ("ConnectionAttempt", "ConnectionAcknowledged") and RemoteIPType == "Public")
+| summarize Events = count(), RemoteIPs = dcount(RemoteIP), SampleRemoteIPs = make_set(RemoteIP, 10),
+            Processes = make_set(InitiatingProcessFileName, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+            by DeviceId, DeviceName, LocalPort, Protocol, ActionType
+| join kind=leftouter managementPorts on $left.LocalPort == $right.Port
+| extend ManagementPort = isnotempty(Service),
+         Accepted = ActionType == "ConnectionAcknowledged"
+| project DeviceName, LocalPort, Protocol, ActionType, ManagementPort, ManagementService = Service, Accepted,
+          RemoteIPs, Events, SampleRemoteIPs, Processes, FirstSeen, LastSeen, DeviceId
+| order by ManagementPort desc, Accepted desc, RemoteIPs desc

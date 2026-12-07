@@ -1,0 +1,66 @@
+// TITLE       : Devices where security controls fail their secure configuration checks
+// ID          : CFG-MDE-03
+// CATEGORY    : 07-secure-configuration
+// QUESTION    : On which onboarded devices are security controls, such as antivirus protection, switched off or
+//               not configured as Microsoft recommends?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmSecureConfigurationAssessment, DeviceTvmSecureConfigurationAssessmentKB, DeviceInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability Management.
+//               A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A protection that has been switched off on one server is often the gap an attacker uses to
+//               stay unseen. The secure configuration assessment groups such checks in the category "Security
+//               controls". NSM ICT Security Principles 2.3.8 asks not to deactivate exploit protection
+//               functions, and 2.4.4 asks for an active firewall on all clients and servers. This query lists
+//               the devices where those protections are not in place, one row per device.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./07-secure-configuration/mde-security-controls-failing.kql
+// PARAMETERS  : deviceAge - how recent the device record in DeviceInfo must be. Default 7 days.
+// HOW TO READ : One row per device with at least one failing check in the category Security controls.
+//               FailingControls is the number of failing checks, HighestImpact the highest rated impact among
+//               them (1 to 10). Subcategories and FailingChecks name what fails. Every row is a finding: a
+//               device without working protection is either a gap or an exception that needs a record.
+// NEXT STEP   : Treat internet-facing devices and servers first. Ask the owner of each device why the control
+//               is off. Restore the control through the central policy, not by hand, so it stays on. Where it
+//               must stay off (for example a product that requires it), record the exception, the compensating
+//               control and an expiry date. The result is evidence for "Remove unnecessary exposure".
+// MAPS TO     : Plan: reduce-exposure, validate-security | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: PR.PS-01, DE.CM-09 | NSM: 2.3.5, 2.3.8, 2.4.4
+// LIMITATIONS : The assessment table holds the current state of each check, so there is no lookback filter and
+//               no history. The DeviceTvm tables exist only in Defender XDR advanced hunting and return no rows
+//               in Microsoft Sentinel. A device that is not onboarded, or that has lost its sensor, does not
+//               report at all: find those with the coverage items in 01-inventory-and-agent-coverage. Which
+//               checks belong to the category is decided by Microsoft. Use CFG-CMP-01 or
+//               Get-HardeningSnapshot.ps1 in this folder to look at a device directly.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsecureconfigurationassessment-table (retrieved 2026-12-06) - table schema, configuration categories
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsecureconfigurationassessmentkb-table (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/defender-endpoint/api/get-assessment-secure-config (retrieved 2026-12-06) - example subcategories such as Antivirus
+// VALIDATION  : schema-checked 2026-12-07
+
+let deviceAge = 7d;    // how recent the device record must be
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(deviceAge)
+    | summarize arg_max(Timestamp, MachineGroup, IsInternetFacing, ExposureLevel) by DeviceId
+    | project DeviceId, MachineGroup, IsInternetFacing, ExposureLevel;
+let checkInfo =
+    DeviceTvmSecureConfigurationAssessmentKB
+    | project ConfigurationId, ConfigurationName;
+DeviceTvmSecureConfigurationAssessment
+| where ConfigurationCategory == "Security controls"
+| where tobool(IsApplicable) and not(tobool(IsCompliant))
+| join kind=leftouter checkInfo on ConfigurationId
+| summarize FailingIds = make_set(ConfigurationId),
+            HighestImpact = max(todouble(ConfigurationImpact)),
+            Subcategories = make_set(ConfigurationSubcategory),
+            FailingChecks = make_set(ConfigurationName),
+            LastAssessed = max(Timestamp)
+            by DeviceId, DeviceName, OSPlatform
+| extend FailingControls = array_length(FailingIds)
+| join kind=leftouter latestDevice on DeviceId
+| project DeviceName, OSPlatform, MachineGroup, IsInternetFacing, ExposureLevel, FailingControls,
+          HighestImpact, Subcategories, FailingChecks, LastAssessed, DeviceId
+| order by HighestImpact desc, FailingControls desc

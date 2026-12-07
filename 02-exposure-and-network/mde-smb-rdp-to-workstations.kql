@@ -1,0 +1,83 @@
+// TITLE       : SMB and RDP connections from one onboarded device to a workstation
+// ID          : EXP-MDE-05
+// CATEGORY    : 02-exposure-and-network
+// QUESTION    : Do our workstations accept SMB (445) or RDP (3389) connections from other workstations and
+//               servers, and from which devices?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceNetworkEvents, DeviceNetworkInfo, DeviceInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint. A role that can run advanced hunting
+//               queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : SMB and RDP between workstations are paths for lateral movement: an attacker who controls
+//               one workstation uses them to reach the next. If the network is segmented as designed, such
+//               connections are rare and explainable. NSM ICT Security Principles 2.2.3 asks for a network
+//               segmented in line with the risk, and 2.4.4 for the firewall to be active on all clients and
+//               servers. The plan task review-boundaries asks you to review segmentation and lateral
+//               movement risk. This query shows whether the design holds in practice.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./02-exposure-and-network/mde-smb-rdp-to-workstations.kql
+// PARAMETERS  : lookback     - how far back to look. Default 14 days.
+//               targetPorts  - destination ports to check. Default 445 (SMB) and 3389 (RDP).
+// HOW TO READ : One row per source device, target workstation and port, for successful outbound
+//               connections to a private address that belongs to an onboarded workstation. SourceType is
+//               Workstation, Server or another device type from DeviceInfo. WorkstationToWorkstation rows
+//               come first: each one is a finding unless someone can name the business need. Server to
+//               workstation rows can be legitimate administration; check that they come from the systems
+//               that are meant to manage workstations. Processes shows which programs opened the
+//               connections.
+// NEXT STEP   : The network or endpoint owner blocks inbound SMB and RDP on workstations from other
+//               workstations, with the host firewall (Intune or Group Policy) or network segmentation, and
+//               allows them only from named management systems. Re-run the query after the change: the
+//               workstation to workstation rows should be gone. Keep both results as evidence for
+//               review-boundaries.
+// MAPS TO     : Plan: review-boundaries, validate-security | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: PR.IR-01, DE.CM-01 | NSM: 2.2.3, 2.4.4
+// LIMITATIONS : The target is found by matching the remote address to the addresses that onboarded devices
+//               report in DeviceNetworkInfo, using the most recent owner of each address in the lookback
+//               window. Where DHCP hands the same address to several devices, a row can name the wrong
+//               target. Targets that are not onboarded are not listed. Connections recorded with
+//               RemoteIPType FourToSixMapping are left out. A blocked attempt does not appear, because the
+//               query reads ConnectionSuccess only. The query does not tell you whether the connection was
+//               legitimate.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicenetworkevents-table (retrieved 2026-12-06) - table schema, RemoteIP, RemotePort, RemoteIPType values, InitiatingProcessFileName
+//   - https://learn.microsoft.com/defender-xdr/advanced-hunting-query-builder#try-some-queries (retrieved 2026-12-06) - ActionType ConnectionSuccess
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicenetworkinfo-table (retrieved 2026-12-06) - table schema, IPAddresses as a JSON array
+//   - https://learn.microsoft.com/azure/sentinel/transition-advanced-hunting-tables#common-update-patterns (retrieved 2026-12-06) - expanding IPAddresses with todynamic(tostring()) and mv-expand
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema, DeviceType
+//   - https://learn.microsoft.com/defender-endpoint/device-inventory-field-reference#filters-reference (retrieved 2026-12-06) - device type is typically Workstation or Server for computers
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;                     // how far back to look
+let targetPorts = dynamic([445, 3389]); // SMB and RDP
+let deviceType =
+    DeviceInfo
+    | where Timestamp > ago(lookback)
+    | summarize arg_max(Timestamp, DeviceName, DeviceType) by DeviceId
+    | project DeviceId, DeviceName, DeviceType;
+let addressOwner =
+    DeviceNetworkInfo
+    | where Timestamp > ago(lookback)
+    | extend IPs = todynamic(tostring(IPAddresses))
+    | mv-expand IPs
+    | extend IPAddress = tostring(IPs.IPAddress)
+    | where isnotempty(IPAddress)
+    | summarize arg_max(Timestamp, DeviceId) by IPAddress
+    | join kind=inner deviceType on DeviceId
+    | project IPAddress, TargetDeviceId = DeviceId, TargetDevice = DeviceName, TargetType = DeviceType;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "ConnectionSuccess"
+| where RemotePort in (targetPorts)
+| where RemoteIPType == "Private"
+| summarize Connections = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp),
+            Processes = make_set(InitiatingProcessFileName, 10)
+            by DeviceId, SourceDevice = DeviceName, RemoteIP, RemotePort
+| join kind=inner addressOwner on $left.RemoteIP == $right.IPAddress
+| where TargetType =~ "Workstation" and TargetDeviceId != DeviceId
+| join kind=leftouter (deviceType | project DeviceId, SourceType = DeviceType) on DeviceId
+| extend WorkstationToWorkstation = SourceType =~ "Workstation"
+| project SourceDevice, SourceType, TargetDevice, TargetType, RemotePort, WorkstationToWorkstation, RemoteIP,
+          Connections, Processes, FirstSeen, LastSeen, SourceDeviceId = DeviceId, TargetDeviceId
+| order by WorkstationToWorkstation desc, Connections desc

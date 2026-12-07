@@ -1,0 +1,68 @@
+// TITLE       : Operating system per machine from agent heartbeats, with legacy Windows kernels flagged
+// ID          : OSV-LAW-01
+// CATEGORY    : 04-os-versions-and-end-of-support
+// QUESTION    : Which operating systems do the machines that report to Log Analytics run, and which of them run a Windows kernel that is past its last security update?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : Heartbeat
+// PREREQS     : Machines connected to the workspace with the Azure Monitor Agent or the legacy Log Analytics
+//               agent, so that they send heartbeats. Log Analytics Reader on the workspace.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Machines that report to a workspace are often the servers that matter most, and Heartbeat is
+//               the one table every agent writes. Under Microsoft's Fixed Lifecycle Policy, security updates
+//               stop when extended support ends unless a paid Extended Security Updates (ESU) program covers
+//               the product. The last ESU year for Windows Server 2012 and 2012 R2 ended on 2026-10-13, so
+//               every Windows machine on a 6.1, 6.2 or 6.3 kernel is now without security updates.
+// HOW TO RUN  : Azure portal > Log Analytics workspace > Logs. Paste the query below the header, or run
+//               tools/Invoke-LawQuery.ps1 -Path ./04-os-versions-and-end-of-support/law-heartbeat-os-versions.kql
+// PARAMETERS  : lookback - how far back to look for a heartbeat. Default 14 days.
+// HOW TO READ : One row per computer, from its latest heartbeat. Kernel is OSMajorVersion.OSMinorVersion.
+//               Status is Unsupported for Windows kernels 6.1, 6.2 and 6.3 (Windows Server 2008 R2, 2012 and
+//               2012 R2, or Windows 7, 8 and 8.1). Status is CheckBuild for Windows kernel 10.0, which covers
+//               Windows 10, Windows 11 and Windows Server 2016 to 2025: the version is in the build number,
+//               which Heartbeat does not hold. Status is NotInReference for everything else, including Linux.
+//               LastHeartbeat tells you whether the machine is still alive.
+// NEXT STEP   : Put every Unsupported machine in the register of unsupported systems with an owner, an
+//               isolation measure and a replacement date. Run mde-os-end-of-support.kql or
+//               Get-OsSupportStatus.ps1 for the CheckBuild machines. The result is evidence for the tasks
+//               "Reassess the organisation's cyber risk" and "Review supply chains, firmware and critical
+//               infrastructure".
+// MAPS TO     : Plan: reassess-risk, review-dependencies | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-02, ID.AM-08, PR.PS-02 | NSM: 1.2.4, 2.3.1
+// LIMITATIONS : Sees only machines with an agent that sent a heartbeat within the lookback period. A
+//               machine that is switched off or has lost its agent drops out of the result. Heartbeat has no
+//               build number, so Windows 10 and 11 and Windows Server 2016 to 2025 cannot be told apart here.
+//               Windows kernels older than 6.1 and all Linux distributions are not classified. OSName is the
+//               text the agent reports and its format varies between agents.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/heartbeat (retrieved 2026-12-07) - table schema
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/queries/heartbeat (retrieved 2026-12-07) - sample queries for the table
+//   - https://learn.microsoft.com/en-us/windows/win32/sysinfo/operating-system-version (retrieved 2026-12-06) - Windows version numbers 6.1, 6.2, 6.3 and 10.0
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2012-r2 (retrieved 2026-12-06) - extended support and ESU end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2012 (retrieved 2026-12-06) - extended support and ESU end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2008-r2 (retrieved 2026-12-06) - extended support and ESU end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-7 (retrieved 2026-12-07) - extended support and ESU end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-8 (retrieved 2026-12-07) - extended support end date
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-81 (retrieved 2026-12-07) - extended support end date
+//   - https://learn.microsoft.com/en-us/lifecycle/policies/fixed (retrieved 2026-12-06) - Fixed Lifecycle Policy
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;     // how far back to look for a heartbeat
+Heartbeat
+| where TimeGenerated > ago(lookback)
+| summarize arg_max(TimeGenerated, OSType, OSName, OSMajorVersion, OSMinorVersion, Category,
+                    ComputerEnvironment, ResourceType, _ResourceId) by Computer
+| extend Kernel = strcat(OSMajorVersion, ".", OSMinorVersion)
+| extend Status = case(
+      OSType =~ "Windows" and Kernel in ("6.1", "6.2", "6.3"), "Unsupported",
+      OSType =~ "Windows" and Kernel == "10.0", "CheckBuild",
+      "NotInReference")
+| extend KernelFamily = case(
+      OSType =~ "Windows" and Kernel == "6.1", "Windows Server 2008 R2 or Windows 7",
+      OSType =~ "Windows" and Kernel == "6.2", "Windows Server 2012 or Windows 8",
+      OSType =~ "Windows" and Kernel == "6.3", "Windows Server 2012 R2 or Windows 8.1",
+      OSType =~ "Windows" and Kernel == "10.0", "Windows 10, Windows 11 or Windows Server 2016 to 2025",
+      "")
+| project Computer, Status, OSType, OSName, Kernel, KernelFamily, LastHeartbeat = TimeGenerated,
+          Category, ComputerEnvironment, ResourceType, _ResourceId
+| order by Status desc, Computer asc

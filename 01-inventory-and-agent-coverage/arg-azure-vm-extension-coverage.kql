@@ -1,0 +1,80 @@
+// TITLE       : Azure virtual machines and their Azure Monitor Agent and Defender for Endpoint extensions
+// ID          : INV-ARG-05
+// CATEGORY    : 01-inventory-and-agent-coverage
+// QUESTION    : Which Azure virtual machines lack the monitoring agent or the Defender for Endpoint extension?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources (microsoft.compute/virtualmachines, microsoft.compute/virtualmachines/extensions)
+// PREREQS     : Reader on the subscriptions or management groups in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Virtual machines in Azure get the Azure Monitor Agent, and the Defender for Endpoint sensor
+//               deployed by Defender for Servers, as VM extensions. A VM without them can run for years
+//               without anyone noticing that it sends no logs and has no EDR sensor, because it still
+//               looks healthy in the portal. NSM 3.2.3 and 3.2.5 ask the organisation to decide what to
+//               monitor and to verify that monitoring works. The result is also the Azure VM input to the
+//               cross-source comparison in INV-PS-02.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./01-inventory-and-agent-coverage/arg-azure-vm-extension-coverage.kql
+//               -UseTenantScope -OutputFolder ./out
+// PARAMETERS  : None. The extension types are written in the query: AzureMonitorWindowsAgent and
+//               AzureMonitorLinuxAgent (publisher Microsoft.Azure.Monitor), MDE.Windows and MDE.Linux
+//               (publisher Microsoft.Azure.AzureDefenderForServers).
+// HOW TO READ : One row per virtual machine. ComputerName is the host name from the OS profile; VmName is the
+//               Azure resource name. PowerState is the power state code Azure reports. HasMonitorAgent and
+//               HasDefenderExtension are true only when the extension exists with provisioning state
+//               Succeeded. Missing names what is absent and MissingCount is 0, 1 or 2. A running VM with
+//               MissingCount above 0 is a finding. Judge stopped and deallocated VMs separately.
+// NEXT STEP   : Give the list to the owner of each subscription. Assign the missing extensions through Azure
+//               Policy or Defender for Servers, or record why a VM is out of scope, and set a date. VMs that
+//               stay without coverage go on the exception list agreed with the SOC under plan task
+//               agree-authority. Save the CSV as the Azure VM input to INV-PS-02 (-AzureVmPath, column
+//               ComputerName).
+// MAPS TO     : Plan: agree-authority, validate-security | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: DE.CM-09, PR.PS-04 | NSM: 3.2.3, 3.2.5
+// LIMITATIONS : An extension in state Succeeded shows that it was installed, not that the agent sends data
+//               today; use INV-LAW-01 and INV-MDE-03 for that. Defender for Endpoint onboarded without the
+//               extension shows as missing; check INV-MDE-01 first. ComputerName can be empty when the VM
+//               has no OS profile; such rows are counted as rows without a name in INV-PS-02. Only
+//               resources of type microsoft.compute/virtualmachines are covered, in the subscriptions the
+//               account can read.
+// SOURCES     :
+//   - https://learn.microsoft.com/azure/governance/resource-graph/samples/advanced#list-all-extensions-installed-on-a-virtual-machine (retrieved 2026-12-06) - join of virtualmachines and virtualmachines/extensions; osProfile.computerName, storageProfile.osDisk.osType
+//   - https://learn.microsoft.com/azure/governance/resource-graph/reference/supported-tables-resources#resources (retrieved 2026-12-06) - resource type microsoft.compute/virtualmachines/extensions in Resource Graph
+//   - https://learn.microsoft.com/en-us/rest/api/compute/virtual-machine-extensions/get (retrieved 2026-12-06) - extension properties type, publisher, provisioningState
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - properties.extended.instanceView.powerState.code; supported operators
+//   - https://learn.microsoft.com/azure/azure-monitor/agents/azure-monitor-agent-manage#install-the-agent-extension (retrieved 2026-12-06) - extension types AzureMonitorWindowsAgent and AzureMonitorLinuxAgent
+//   - https://learn.microsoft.com/azure/defender-for-cloud/enable-defender-for-endpoint#troubleshoot-extension-deployment (retrieved 2026-12-06) - extension Microsoft.Azure.AzureDefenderForServers.MDE.Windows
+//   - https://learn.microsoft.com/azure/defender-for-cloud/faq-defender-for-servers (retrieved 2026-12-06) - the extension is deployed by Defender for Servers
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.compute/virtualmachines'
+| extend JoinId = toupper(id),
+         VmName = name,
+         ComputerName = tostring(properties.osProfile.computerName),
+         OSType = tostring(properties.storageProfile.osDisk.osType),
+         PowerState = tostring(properties.extended.instanceView.powerState.code)
+| join kind=leftouter (
+    Resources
+    | where type =~ 'microsoft.compute/virtualmachines/extensions'
+    | extend VmId = toupper(substring(id, 0, indexof(id, '/extensions'))),
+             ExtensionType = tostring(properties.type),
+             ExtensionState = tostring(properties.provisioningState)
+    | where ExtensionType in~ ('AzureMonitorWindowsAgent', 'AzureMonitorLinuxAgent', 'MDE.Windows', 'MDE.Linux')
+    | project VmId, ExtensionType, ExtensionState
+  ) on $left.JoinId == $right.VmId
+| extend ExtensionLabel = iff(ExtensionType == '', 'none', strcat(ExtensionType, ' (', ExtensionState, ')'))
+| summarize MonitorAgentOk = countif(ExtensionType in~ ('AzureMonitorWindowsAgent', 'AzureMonitorLinuxAgent') and tolower(ExtensionState) == 'succeeded'),
+            DefenderOk = countif(ExtensionType in~ ('MDE.Windows', 'MDE.Linux') and tolower(ExtensionState) == 'succeeded'),
+            AgentExtensions = make_set(ExtensionLabel)
+    by id, VmName, ComputerName, OSType, PowerState, subscriptionId, resourceGroup
+| extend HasMonitorAgent = MonitorAgentOk > 0,
+         HasDefenderExtension = DefenderOk > 0
+| extend MissingCount = iff(HasMonitorAgent, 0, 1) + iff(HasDefenderExtension, 0, 1)
+| extend Missing = case(MissingCount == 2, 'Both extensions',
+                        HasMonitorAgent == false, 'Azure Monitor Agent extension',
+                        HasDefenderExtension == false, 'Defender for Endpoint extension',
+                        'None')
+| project id, ComputerName, VmName, PowerState, OSType, Missing, MissingCount, HasMonitorAgent,
+          HasDefenderExtension, AgentExtensions = tostring(AgentExtensions), subscriptionId, resourceGroup
+| order by MissingCount desc, ComputerName asc, id asc

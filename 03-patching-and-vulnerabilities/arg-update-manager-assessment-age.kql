@@ -1,0 +1,72 @@
+// TITLE       : Age of the latest Update Manager assessment for every Azure VM and Arc-enabled server
+// ID          : PAT-ARG-02
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : Which of our Azure VMs and Arc-enabled servers have no recent update assessment, so that we
+//               do not know what they are missing?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : resources, patchassessmentresources
+// PREREQS     : Reader on the subscriptions in scope. Servers outside Azure must be connected through Azure
+//               Arc to be listed at all.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A missing-update report is only as good as its last scan. A machine that has not been
+//               assessed looks clean in every report and is the one nobody patches. NSM ICT Security
+//               Principles 3.1.1 asks for regular vulnerability assessments with automated tools, and NIST
+//               CSF 2.0 DE.CM-09 asks that computing hardware and software are monitored. This query starts
+//               from the full machine list, not from the assessment results, so the gaps show.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./03-patching-and-vulnerabilities/arg-update-manager-assessment-age.kql
+// PARAMETERS  : The stale threshold is written inline, because the Resource Graph language reference does not
+//               list the let statement. Change the number on the line marked staleAfterDays. Default 3 days.
+//               Update Manager periodic assessment runs about every 24 hours.
+// HOW TO READ : One row per Azure VM or Arc-enabled server. Priority 1 = no assessment record in Resource
+//               Graph (never assessed, or not assessed in the last 7 days). Priority 2 = the latest
+//               assessment is older than the threshold. Priority 3 = current. PowerOrStatus is the VM power
+//               state or the Arc agent status: a deallocated VM, or an Arc server whose agent is not
+//               connected, cannot be assessed. AssessmentMode AutomaticByPlatform means periodic assessment
+//               is on; ImageDefault or empty means it is not. Priority 1 and 2 rows are the findings.
+// NEXT STEP   : For each Priority 1 or 2 machine, find out why: periodic assessment off, VM stopped, Arc
+//               agent disconnected, or machine retired but not removed. Turn on periodic assessment (see
+//               PAT-ARG-03) or remove the stale resource. Machines that are switched off on purpose need an
+//               owner and a check before they are started again. Count all rows as the denominator for the
+//               Mitigation latency indicator. Evidence for the plan tasks reduce-exposure and
+//               validate-security.
+// MAPS TO     : Plan: reduce-exposure, validate-security | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: ID.RA-01, DE.CM-09 | NSM: 2.3.1, 3.1.1
+// LIMITATIONS : Covers only Azure VMs and Arc-enabled servers. Servers that are not connected to Azure, and
+//               client devices, are not listed: compare with the inventory in
+//               ../01-inventory-and-agent-coverage/ to find them. Resource Graph keeps assessment results
+//               for 7 days, so "no record" cannot tell never assessed from not assessed recently. Virtual
+//               machine scale set instances are not included.
+// SOURCES     :
+//   - https://learn.microsoft.com/azure/update-manager/query-logs (retrieved 2026-12-06) - patchassessmentresources ID form, properties and 7-day history
+//   - https://learn.microsoft.com/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - join flavors, PatchAssessmentResources can be joined
+//   - https://learn.microsoft.com/azure/virtual-machines/resource-graph-samples (retrieved 2026-12-06) - properties.extended.instanceView.powerState.code
+//   - https://learn.microsoft.com/azure/azure-arc/servers/resource-graph-samples (retrieved 2026-12-06) - properties.status of Arc-enabled servers
+//   - https://learn.microsoft.com/azure/templates/microsoft.compute/virtualmachines (retrieved 2026-12-06) - osProfile patchSettings.assessmentMode values
+//   - https://learn.microsoft.com/azure/templates/microsoft.hybridcompute/machines (retrieved 2026-12-06) - osType and osProfile patchSettings.assessmentMode
+//   - https://learn.microsoft.com/azure/virtual-machines/automatic-vm-guest-patching (retrieved 2026-12-06) - periodic assessment interval
+//   - https://learn.microsoft.com/sql/sql-server/azure-arc/troubleshoot-extension?view=sql-server-ver17#identify-extensions-missing-updates (retrieved 2026-12-07) - Resource Graph sample that uses datetime_diff() and now()
+// VALIDATION  : schema-checked 2026-12-07
+
+resources
+| where type =~ "microsoft.compute/virtualmachines" or type =~ "microsoft.hybridcompute/machines"
+| extend MachineId = tolower(id)
+| extend MachineType = iff(type =~ "microsoft.hybridcompute/machines", "Arc-enabled server", "Azure VM"),
+         OS = tostring(coalesce(properties.storageProfile.osDisk.osType, properties.osType)),
+         PowerOrStatus = tostring(coalesce(properties.extended.instanceView.powerState.code, properties.status)),
+         AssessmentMode = tostring(coalesce(properties.osProfile.windowsConfiguration.patchSettings.assessmentMode,
+                                            properties.osProfile.linuxConfiguration.patchSettings.assessmentMode))
+| join kind=leftouter (
+    patchassessmentresources
+    | where type !has "softwarepatches"
+    | extend MachineId = tolower(substring(id, 0, indexof(tolower(id), "/patchassessmentresults")))
+    | extend AssessedAt = todatetime(properties.lastModifiedDateTime)
+    | project MachineId, AssessedAt
+  ) on MachineId
+| extend AssessmentAgeDays = datetime_diff('day', now(), AssessedAt)
+| extend Priority = iff(isnull(AssessedAt), 1, iff(AssessmentAgeDays > 3, 2, 3))    // staleAfterDays: change 3
+| extend AssessmentState = iff(Priority == 1, "No assessment record", iff(Priority == 2, "Stale", "Current"))
+| project Priority, AssessmentState, name, MachineType, resourceGroup, subscriptionId, OS, PowerOrStatus,
+          AssessmentMode, AssessedAt, AssessmentAgeDays, id
+| order by Priority asc, AssessmentAgeDays desc

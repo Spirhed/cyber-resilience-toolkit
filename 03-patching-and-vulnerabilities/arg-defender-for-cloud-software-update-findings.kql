@@ -1,0 +1,72 @@
+// TITLE       : Open software update recommendations from Defender for Cloud vulnerability assessment, per machine
+// ID          : PAT-ARG-06
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : Which vulnerable software does Defender for Cloud find on our machines, which version fixes
+//               it, and how long has each finding been open?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : securityresources
+// PREREQS     : Microsoft Defender for Cloud with vulnerability assessment for machines turned on, so that
+//               individual software update recommendations are produced. Reader or Security Reader on the
+//               subscriptions in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Operating system updates are only part of the picture. Vulnerable application versions stay
+//               open until someone upgrades them, and the operating system patch process may not cover them. NSM ICT
+//               Security Principles 3.1.1 asks for regular vulnerability assessments with automated tools,
+//               and NIST CSF 2.0 ID.RA-01 and ID.RA-05 ask that vulnerabilities are identified, recorded and
+//               used to prioritise. Defender for Cloud now gives one recommendation per vulnerable software
+//               package, with the version that fixes it, which makes each row a work item.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./03-patching-and-vulnerabilities/arg-defender-for-cloud-software-update-findings.kql
+// PARAMETERS  : None
+// HOW TO READ : One row per open (Unhealthy) software update recommendation per resource. Recommendation
+//               names the vulnerable software. DetectedVersions is what is installed and FixedVersion is the
+//               version that resolves the findings. Severity is the Defender for Cloud rating (Critical, High,
+//               Medium, Low) and SeverityRank sorts it. CveCount is the number of CVEs in the
+//               recommendation; the CVE IDs are in properties.additionalData.CvesDetails (see the Learn
+//               sample to expand them). FirstSeen is the first evaluation date and DaysOpen the age of the
+//               finding. Every row is a finding; the oldest Critical and High rows matter most.
+// NEXT STEP   : Assign each row to the owner of the application, not only to the server team. Upgrade to
+//               FixedVersion or later, or remove software that is not needed. Software with no fixed version,
+//               or a version out of vendor support, goes to ../04-os-versions-and-end-of-support/ for a
+//               replacement decision. Record exceptions with an interim control and a date. DaysOpen feeds
+//               the Mitigation latency indicator; the plan task is reduce-exposure.
+// MAPS TO     : Plan: reduce-exposure | Scorecard: Mitigation latency | NIST CSF 2.0: ID.RA-01, ID.RA-05 |
+//               NSM: 3.1, 3.1.1
+// LIMITATIONS : Covers machines that Defender for Cloud assesses (Azure VMs and connected machines). Learn
+//               describes a transition from grouped to individual recommendations; during the transition the
+//               old grouped recommendation can list the same findings again, so do not add the two together.
+//               This query reads only the individual recommendations in the SoftwareUpdate category.
+//               FirstSeen is the first evaluation by Defender for Cloud, not the vendor release date of the
+//               fix. Healthy and NotApplicable results are left out, so a missing machine is not proof that it
+//               is clean: check coverage in PAT-ARG-02 and ../01-inventory-and-agent-coverage/. Learn samples
+//               write the resource ID key as Id and as id; the query reads both.
+// SOURCES     :
+//   - https://learn.microsoft.com/azure/defender-for-cloud/transition-grouped-individual-recommendations (retrieved 2026-12-06) - individual recommendations, recommendationCategory SoftwareUpdate, DetectedSoftwareVersions, FixedVersion, CvesDetails
+//   - https://learn.microsoft.com/azure/defender-for-cloud/remediate-vulnerability-findings-vm (retrieved 2026-12-06) - export query for vulnerability findings on machines
+//   - https://learn.microsoft.com/azure/defender-for-cloud/review-security-recommendations (retrieved 2026-12-06) - status.firstEvaluationDate and the side-by-side period
+//   - https://learn.microsoft.com/azure/defender-for-cloud/security-recommendations (retrieved 2026-12-06) - severity ratings Critical, High, Medium, Low
+//   - https://learn.microsoft.com/python/api/azure-mgmt-security/azure.mgmt.security.models.assessmentstatus (retrieved 2026-12-06) - status code values Healthy, Unhealthy, NotApplicable
+//   - https://learn.microsoft.com/azure/defender-for-cloud/review-exemptions (retrieved 2026-12-07) - properties.resourceDetails.Id in a Resource Graph sample
+//   - https://learn.microsoft.com/sql/sql-server/azure-arc/troubleshoot-extension?view=sql-server-ver17#identify-extensions-missing-updates (retrieved 2026-12-07) - Resource Graph sample that uses datetime_diff() and now()
+// VALIDATION  : schema-checked 2026-12-07
+
+securityresources
+| where type =~ "microsoft.security/assessments"
+| where tostring(properties.metadata.recommendationCategory) =~ "SoftwareUpdate"
+| where tostring(properties.status.code) =~ "Unhealthy"
+| extend ResourceId = tostring(coalesce(properties.resourceDetails.Id, properties.resourceDetails.id)),
+         ResourceType = tostring(properties.resourceDetails.ResourceType),
+         Recommendation = tostring(properties.displayName),
+         Severity = tostring(properties.metadata.severity),
+         DetectedVersions = tostring(properties.additionalData.DetectedSoftwareVersions),
+         FixedVersion = tostring(properties.additionalData.FixedVersion),
+         Cves = parse_json(tostring(properties.additionalData.CvesDetails)),
+         FirstSeen = todatetime(properties.status.firstEvaluationDate)
+| extend Machine = tostring(split(ResourceId, "/")[8]),
+         CveCount = array_length(Cves),
+         DaysOpen = datetime_diff('day', now(), FirstSeen),
+         SeverityRank = iff(Severity =~ "Critical", 1, iff(Severity =~ "High", 2, iff(Severity =~ "Medium", 3, iff(Severity =~ "Low", 4, 5))))
+| project SeverityRank, Severity, Machine, ResourceType, Recommendation, DetectedVersions, FixedVersion, CveCount,
+          FirstSeen, DaysOpen, resourceGroup, subscriptionId, ResourceId, id
+| order by SeverityRank asc, DaysOpen desc

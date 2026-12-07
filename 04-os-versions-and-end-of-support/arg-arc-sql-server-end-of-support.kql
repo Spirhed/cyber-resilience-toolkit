@@ -1,0 +1,90 @@
+// TITLE       : SQL Server instances enabled by Azure Arc, by end-of-support status, with the host ESU setting
+// ID          : OSV-ARG-02
+// CATEGORY    : 04-os-versions-and-end-of-support
+// QUESTION    : Which SQL Server instances enabled by Azure Arc run a version that is out of support or will be within 12 or 24 months, and on which machines?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources (microsoft.azurearcdata/sqlserverinstances, microsoft.hybridcompute/machines/extensions)
+// PREREQS     : Servers connected to Azure Arc with the Azure extension for SQL Server, so that instances are
+//               discovered. Reader on the subscriptions or management groups in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Databases often outlive the servers they were built on. Extended support for SQL Server 2016
+//               ended on 2026-07-14, and the paid Extended Security Updates (ESU) for SQL Server 2014 end on
+//               2027-07-12. Under Microsoft's Fixed Lifecycle Policy there are no security updates after that
+//               without ESU. An unsupported database engine that holds business data needs an owner and a
+//               plan as much as the operating system under it.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./04-os-versions-and-end-of-support/arg-arc-sql-server-end-of-support.kql
+// PARAMETERS  : None. Resource Graph does not document let statements, so the 365-day and 730-day horizons
+//               and the lifecycle dates are written into the query.
+// HOW TO READ : One row per SQL Server instance resource. version is the major version Arc reports.
+//               SecurityUpdatesEnd is the last day of security updates without ESU. LastEsuDate is the end of
+//               the last ESU year on Microsoft's lifecycle page, empty when no ESU is listed. Status is
+//               Unsupported, EndsWithin12Months, EndsWithin24Months or Supported from SecurityUpdatesEnd, and
+//               NotInReference when version is Unknown or missing. EsuSettingOnHost is the
+//               enableExtendedSecurityUpdates setting of the SQL Server extension on the host machine, empty
+//               when not set. machineId is the Arc machine that hosts the instance. Priority orders the rows.
+// NEXT STEP   : For each Unsupported or EndsWithin12Months instance, record the owner, the databases and
+//               applications that depend on it, and the decision: upgrade, migrate, or ESU as a bridge with an
+//               end date. Add the host to the register of unsupported systems if the engine cannot be
+//               upgraded. The result is evidence for the tasks "Reassess the organisation's cyber risk" and
+//               "Review supply chains, firmware and critical infrastructure".
+// MAPS TO     : Plan: reassess-risk, review-dependencies | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-02, ID.AM-08, PR.PS-02 | NSM: 1.2.4, 2.3.1
+// LIMITATIONS : Sees only instances on Arc-enabled machines with the SQL Server extension. Azure SQL, SQL
+//               Server on Azure virtual machines without Arc and instances on unconnected servers are not
+//               covered. version holds the major version only, so the patch level is not checked. The dates
+//               are copied from Microsoft lifecycle pages read on 2026-12-06 and kept in
+//               reference/sql-server-lifecycle.csv; check them before you act. EsuSettingOnHost shows the
+//               extension setting, not whether a paid ESU subscription is active.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.azurearcdata/sqlserverinstances (retrieved 2026-12-06) - resource properties version, edition, instanceName, serviceType, hostType and the version values
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/manage-configuration (retrieved 2026-12-07) - Resource Graph samples using containerResourceId, licenseType, status and the extension setting enableExtendedSecurityUpdates
+//   - https://learn.microsoft.com/en-us/azure/azure-arc/multicloud-connector/multicloud-extended-security-updates-sql-server (retrieved 2026-12-07) - Resource Graph sample filtering properties.version on 'SQL Server 2014' and 'SQL Server 2016'
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - supported operators and join limits
+//   - https://learn.microsoft.com/en-us/lifecycle/products/microsoft-sql-server-2012 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2014 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2016 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2017 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2019 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2022 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2025 (retrieved 2026-12-06) - end dates
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.azurearcdata/sqlserverinstances'
+| extend version = tostring(properties.version), edition = tostring(properties.edition),
+         instanceName = tostring(properties.instanceName), serviceType = tostring(properties.serviceType),
+         hostType = tostring(properties.hostType), licenseType = tostring(properties.licenseType),
+         instanceStatus = tostring(properties.status),
+         machineId = tolower(tostring(properties.containerResourceId))
+| extend SecurityUpdatesEnd = todatetime(
+         iff(version == 'SQL Server 2012', '2022-07-12',
+         iff(version == 'SQL Server 2014', '2024-07-09',
+         iff(version == 'SQL Server 2016', '2026-07-14',
+         iff(version == 'SQL Server 2017', '2027-10-12',
+         iff(version == 'SQL Server 2019', '2030-01-08',
+         iff(version == 'SQL Server 2022', '2033-01-11',
+         iff(version == 'SQL Server 2025', '2036-01-06', ''))))))))
+| extend LastEsuDate = todatetime(
+         iff(version == 'SQL Server 2012', '2025-07-08',
+         iff(version == 'SQL Server 2014', '2027-07-12',
+         iff(version == 'SQL Server 2016', '2029-07-17', ''))))
+| extend Status = iff(isnotnull(SecurityUpdatesEnd),
+                  iff(SecurityUpdatesEnd < now(), 'Unsupported',
+                  iff(SecurityUpdatesEnd < now(+365d), 'EndsWithin12Months',
+                  iff(SecurityUpdatesEnd < now(+730d), 'EndsWithin24Months', 'Supported'))),
+                  'NotInReference')
+| extend Priority = iff(Status == 'Unsupported', 1, iff(Status == 'EndsWithin12Months', 2,
+                    iff(Status == 'EndsWithin24Months', 3, iff(Status == 'NotInReference', 4, 5))))
+| join kind=leftouter (
+    Resources
+    | where type =~ 'microsoft.hybridcompute/machines/extensions'
+    | where tostring(properties.type) in~ ('WindowsAgent.SqlServer', 'LinuxAgent.SqlServer')
+    | extend machineId = tolower(substring(id, 0, indexof(id, '/extensions')))
+    | project machineId, EsuSettingOnHost = tostring(properties.settings.enableExtendedSecurityUpdates)
+  ) on machineId
+| project id, name, Priority, Status, version, edition, instanceName, SecurityUpdatesEnd, LastEsuDate,
+          EsuSettingOnHost, licenseType, instanceStatus, serviceType, hostType, machineId, resourceGroup,
+          subscriptionId
+| order by Priority asc, SecurityUpdatesEnd asc, name asc

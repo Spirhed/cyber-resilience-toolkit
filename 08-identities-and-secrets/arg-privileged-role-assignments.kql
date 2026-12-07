@@ -1,0 +1,81 @@
+// TITLE       : Azure role assignments with privileged built-in roles, by scope
+// ID          : IDN-ARG-01
+// CATEGORY    : 08-identities-and-secrets
+// QUESTION    : Who holds Owner, Contributor, User Access Administrator, Role Based Access Control
+//               Administrator or Reservations Administrator in Azure, and at which scope?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : AuthorizationResources
+// PREREQS     : Reader on the management groups and subscriptions in scope, or at the tenant root to see
+//               assignments made there.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Microsoft classes these five built-in roles as privileged administrator roles: they can manage
+//               resources or grant access to others. An Owner at a management group controls every
+//               subscription below it. Standing assignments that nobody reviews are how privilege builds up
+//               over the years. NSM ICT Security Principles 2.6.5 asks to minimise the privileges of
+//               management accounts, and 1.3 to know who has access and why.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./08-identities-and-secrets/arg-privileged-role-assignments.kql -ManagementGroup <ID of the tenant root group>
+//               With a management group, Resource Graph returns the assignments at that management group and
+//               below; this is the default authorization scope filter, AtScopeAndBelow. Assignments at the
+//               root scope (/) need the AtScopeAboveAndBelow filter of the REST API (API version
+//               2021-06-01-preview or later), which the runner does not set. Learn does not say whether
+//               -UseTenantScope returns management group assignments; if you use it, check that rows with
+//               scopeLevel Management group appear.
+// PARAMETERS  : None. To see one role, add | where roleName == 'Owner' at the end.
+// HOW TO READ : One row per role assignment, the widest scopes first. scopeLevel is Root, Management group,
+//               Subscription, Resource group or Resource. principalType is for example User, Group or
+//               ServicePrincipal (which includes managed identities). principalId is the object ID in Microsoft
+//               Entra ID: look it up there to get the name. condition is empty unless the assignment has a
+//               condition that narrows it. id is the role assignment ID.
+// NEXT STEP   : For each assignment at Root, Management group or Subscription scope, name the owner and the
+//               reason, and check whether a narrower scope or a less privileged role would do. Prefer groups
+//               over direct user assignments, and eligible assignments in Privileged Identity Management over
+//               standing ones. Remove what nobody can explain. The result is a core part of "Map privileged
+//               identities, service accounts and AI agents".
+// MAPS TO     : Plan: map-identities | Scorecard: Privileged access | NIST CSF 2.0: PR.AA-05 |
+//               NSM: 2.6.5, 1.3
+// LIMITATIONS : Shows role assignments, which are the active ones; eligible assignments in Privileged Identity
+//               Management are a separate resource and do not show. Group members are not expanded. Custom
+//               roles with the same permissions are not caught, since only the five built-in role IDs are
+//               matched. Built-in roles that can assign roles under a condition, such as Key Vault Data Access
+//               Administrator and Virtual Machine Data Access Administrator (preview), are not matched either.
+//               At subscription scope, assignments inherited from management groups and the root do not show,
+//               and assignments at the root scope show only with the AtScopeAboveAndBelow filter (see HOW TO
+//               RUN). Microsoft Entra ID roles are a separate system and are not covered.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles#privileged (retrieved 2026-12-07) - privileged built-in roles and their IDs
+//   - https://learn.microsoft.com/en-us/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition (retrieved 2026-12-07) - what makes a role privileged
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/samples/samples-by-category#azure-rbac (retrieved 2026-12-07) - role assignment properties in AuthorizationResources
+//   - https://learn.microsoft.com/en-us/azure/role-based-access-control/troubleshoot-limits (retrieved 2026-12-06) - role assignment queries with condition and management group scope
+//   - https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-alert (retrieved 2026-12-06) - mapping role definition IDs to role names in a query
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language#query-scope (retrieved 2026-12-07) - which scopes a query returns; authorizationScopeFilter values, AtScopeAndBelow is the default, API version 2021-06-01-preview or later
+//   - https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-overview#built-in-roles-with-conditions (retrieved 2026-12-07) - built-in roles that can assign roles under a condition
+//   - https://learn.microsoft.com/en-us/azure/service-fabric/concepts-managed-identity (retrieved 2026-12-07) - a managed identity's principal ID is the service principal used in role assignments
+// VALIDATION  : schema-checked 2026-12-07
+
+AuthorizationResources
+| where type =~ 'microsoft.authorization/roleassignments'
+| extend roleGuid = tolower(tostring(split(tostring(properties.roleDefinitionId), '/')[-1]))
+| extend roleName = case(
+    roleGuid == '8e3af657-a8ff-443c-a75c-2fe8c4bcb635', 'Owner',
+    roleGuid == 'b24988ac-6180-42a0-ab88-20f7382dd24c', 'Contributor',
+    roleGuid == '18d7d88d-d35e-4fb5-a5c3-7773c20a72d9', 'User Access Administrator',
+    roleGuid == 'f58310d9-a9f6-439a-9e8d-f62e7b41a168', 'Role Based Access Control Administrator',
+    roleGuid == 'a8889054-8d42-49c9-bc1c-52486c10e7cd', 'Reservations Administrator',
+    '')
+| where isnotempty(roleName)
+| extend scope = tolower(tostring(properties.scope))
+| extend scopeParts = array_length(split(scope, '/'))
+| extend scopeLevel = case(
+    scope == '/', 'Root',
+    scope startswith '/providers/microsoft.management/managementgroups/', 'Management group',
+    scope startswith '/subscriptions/' and scopeParts == 3, 'Subscription',
+    scope startswith '/subscriptions/' and scopeParts == 5, 'Resource group',
+    'Resource')
+| extend scopeRank = case(scopeLevel == 'Root', 1, scopeLevel == 'Management group', 2,
+                          scopeLevel == 'Subscription', 3, scopeLevel == 'Resource group', 4, 5)
+| project roleName, scopeLevel, scope, principalType = tostring(properties.principalType),
+          principalId = tostring(properties.principalId), condition = tostring(properties.condition),
+          scopeRank, subscriptionId, id
+| order by scopeRank asc, roleName asc, scope asc

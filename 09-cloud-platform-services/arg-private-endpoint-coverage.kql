@@ -1,0 +1,112 @@
+// TITLE       : Platform services with and without private endpoints, compared with public network access
+// ID          : CLD-ARG-08
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which platform services are reachable only through their public endpoint, which have a private
+//               endpoint but still accept public traffic, and which have private endpoint connections that are
+//               not approved?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources
+// PREREQS     : Reader on the subscriptions or management groups to examine, including the subscriptions that
+//               hold the private endpoints. No agent or data collection is needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A private endpoint gives a service a private IP address in your virtual network, but Microsoft
+//               states that it does not necessarily restrict public network access to the service. That takes
+//               disabled public network access, or a firewall that limits it. A service with no private
+//               endpoint and public access enabled is reached over its public endpoint, and its firewall rules
+//               are then the only network control. NSM ICT Security Principles 2.2.3 asks you to segment the
+//               network in line with the risk profile, and 2.5 to control data flow. NIST CSF 2.0 PR.IR-01
+//               asks that networks and environments are protected from unauthorised logical access.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-private-endpoint-coverage.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters. To add a resource type, add it to the where clause; check first that its public
+//               network access setting is at properties.publicNetworkAccess.
+// HOW TO READ : One row per resource of 24 platform service types, most findings first. ApprovedEndpoints
+//               counts private endpoints whose connection to the resource is Approved; OtherEndpoints counts
+//               connections in any other state. PublicState is Disabled, Perimeter (SecuredByPerimeter), or
+//               Enabled or not set. Coverage combines the two. Findings is a list separated by semicolons:
+//               PUBLIC_ONLY - no approved private endpoint and public access Enabled or not set.
+//               PUBLIC_AND_PRIVATE - an approved private endpoint, but public access is still Enabled or not
+//               set.
+//               PE_NOT_APPROVED - at least one private endpoint connection is pending, rejected or in another
+//               state than Approved.
+//               Coverage "Public disabled, no private endpoint" is normal for PostgreSQL and MySQL flexible
+//               servers integrated into a virtual network; for other types, ask how clients reach the service.
+//               For Automation accounts the setting is true or false; false counts as Disabled.
+// NEXT STEP   : For each PUBLIC_ONLY resource, ask the owner whether internet access is needed. If not, plan a
+//               private endpoint and then disable public network access. For PUBLIC_AND_PRIVATE, check that
+//               all clients use the private endpoint and disable public access. Approve or remove connections
+//               flagged PE_NOT_APPROVED. Keep the CSV as evidence for "Map all internet-exposed
+//               infrastructure" and "Review segmentation, administrative access and lateral movement risk".
+// MAPS TO     : Plan: map-exposure, review-boundaries | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: PR.IR-01, ID.AM-02 | NSM: 2.2, 2.2.3, 2.5
+// LIMITATIONS : The query matches private endpoints to resources by resource ID. A private endpoint in a
+//               subscription the signed-in account cannot read is not counted, so the result can show
+//               PUBLIC_ONLY for a resource that has one. Firewall rules, service endpoints and network
+//               security perimeter rules are not evaluated: Enabled public access may still be limited to
+//               selected networks (see CLD-ARG-02 to CLD-ARG-07 for the firewall settings they cover). The
+//               query does not check DNS for the private endpoints. Values may lag a recent change.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.network/privateendpoints (retrieved 2026-12-06) - privateLinkServiceConnections and manualPrivateLinkServiceConnections, privateLinkServiceId, privateLinkServiceConnectionState.status
+//   - https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-overview (retrieved 2026-12-06) - private endpoints do not necessarily restrict public network access
+//   - https://learn.microsoft.com/en-us/azure/private-link/increase-private-endpoint-vnet-limits (retrieved 2026-12-06) - Resource Graph sample that reads Microsoft.Network/privateEndpoints from Resources, joins with leftouter and uses iff(isempty(Count), 0, Count)
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.dbforpostgresql/flexibleservers (retrieved 2026-12-06) - network.publicNetworkAccess, only for servers not integrated into a virtual network
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.dbformysql/flexibleservers (retrieved 2026-12-06) - network.publicNetworkAccess is Disabled with virtual network integration
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.automation/automationaccounts (retrieved 2026-12-06) - publicNetworkAccess is a boolean
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/reference/supported-tables-resources (retrieved 2026-12-06) - all 24 types are in the resources table
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - mv-expand, join and summarize in Resource Graph
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+//   - https://learn.microsoft.com/azure/governance/resource-graph/samples/samples-by-category#azure-virtual-machines (retrieved 2026-12-07) - named mv-expand and array_length in Resource Graph samples
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type in~ (
+    'microsoft.storage/storageaccounts', 'microsoft.sql/servers', 'microsoft.keyvault/vaults',
+    'microsoft.keyvault/managedhsms', 'microsoft.cognitiveservices/accounts', 'microsoft.search/searchservices',
+    'microsoft.machinelearningservices/workspaces', 'microsoft.appconfiguration/configurationstores',
+    'microsoft.containerregistry/registries', 'microsoft.cache/redis', 'microsoft.cache/redisenterprise',
+    'microsoft.servicebus/namespaces', 'microsoft.eventhub/namespaces', 'microsoft.eventgrid/topics',
+    'microsoft.eventgrid/domains', 'microsoft.documentdb/databaseaccounts',
+    'microsoft.dbforpostgresql/flexibleservers', 'microsoft.dbformysql/flexibleservers',
+    'microsoft.signalrservice/signalr', 'microsoft.signalrservice/webpubsub', 'microsoft.devices/iothubs',
+    'microsoft.apimanagement/service', 'microsoft.web/sites', 'microsoft.automation/automationaccounts')
+| extend TargetId = tolower(id)
+| extend PublicNetworkAccess = iff(type in~ ('microsoft.dbforpostgresql/flexibleservers', 'microsoft.dbformysql/flexibleservers'),
+                                   tostring(properties.network.publicNetworkAccess),
+                                   tostring(properties.publicNetworkAccess))
+| extend PublicState = case(PublicNetworkAccess =~ 'Disabled', 'Disabled',
+                            type =~ 'microsoft.automation/automationaccounts' and PublicNetworkAccess =~ 'false', 'Disabled',
+                            PublicNetworkAccess =~ 'SecuredByPerimeter', 'Perimeter',
+                            'Enabled or not set')
+| join kind=leftouter (
+    Resources
+    | where type =~ 'microsoft.network/privateendpoints'
+    | extend Connections = iff(array_length(properties.privateLinkServiceConnections) > 0,
+                               properties.privateLinkServiceConnections,
+                               properties.manualPrivateLinkServiceConnections)
+    | mv-expand Connection = Connections
+    | extend TargetId = tolower(tostring(Connection.properties.privateLinkServiceId)),
+             Status = tostring(Connection.properties.privateLinkServiceConnectionState.status)
+    | summarize Approved = sum(iff(Status =~ 'Approved', 1, 0)), Other = sum(iff(Status !~ 'Approved', 1, 0)) by TargetId
+  ) on TargetId
+| extend ApprovedEndpoints = iff(isempty(Approved), 0, Approved),
+         OtherEndpoints = iff(isempty(Other), 0, Other)
+| extend Coverage = case(PublicState == 'Disabled' and ApprovedEndpoints > 0, 'Private only',
+                         PublicState == 'Disabled', 'Public disabled, no private endpoint',
+                         PublicState == 'Perimeter', 'Network security perimeter',
+                         ApprovedEndpoints > 0, 'Private and public',
+                         'Public only')
+// Each check is 1 when it is a finding.
+| extend PublicOnly = iff(ApprovedEndpoints == 0 and PublicState == 'Enabled or not set', 1, 0)
+| extend PublicAndPrivate = iff(ApprovedEndpoints > 0 and PublicState == 'Enabled or not set', 1, 0)
+| extend NotApproved = iff(OtherEndpoints > 0, 1, 0)
+| extend FindingCount = PublicOnly + PublicAndPrivate + NotApproved
+| extend Findings = strcat(
+    iff(PublicOnly == 1, 'PUBLIC_ONLY;', ''),
+    iff(PublicAndPrivate == 1, 'PUBLIC_AND_PRIVATE;', ''),
+    iff(NotApproved == 1, 'PE_NOT_APPROVED;', ''))
+| project Resource = name, Type = type, ResourceGroup = resourceGroup, SubscriptionId = subscriptionId,
+          Location = location, PublicNetworkAccess, PublicState, ApprovedEndpoints, OtherEndpoints, Coverage,
+          FindingCount, Findings, id
+| order by FindingCount desc, id asc

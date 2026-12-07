@@ -1,0 +1,119 @@
+// TITLE       : AI services, Machine Learning workspaces and AI Search: exposure and how callers authenticate
+// ID          : CLD-ARG-07
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which Azure AI resources do we run, which accept traffic from public networks, and which still
+//               accept API keys instead of Microsoft Entra ID?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : AI services hold models, prompts, indexes and the data behind them. An API key works for anyone
+//               who holds it and does not identify the caller. Microsoft recommends that organisations that use
+//               Microsoft Entra ID disable key authentication, and Entra authentication on an AI services
+//               account needs a custom subdomain. AI Search uses API keys by default, and Microsoft recommends
+//               role-based access instead.
+//               Microsoft cloud security benchmark IM-1 asks for a central identity and authentication system.
+//               NIST CSF 2.0 PR.AA-01 asks that identities and credentials for services are managed, and NSM
+//               ICT Security Principles 1.2.4 asks you to identify the software in use.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-ai-services-inventory.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters.
+// HOW TO READ : One row per resource, most findings first. Service is AI services account
+//               (Microsoft.CognitiveServices accounts), AI services project (a project under such an account),
+//               Machine Learning workspace or AI Search service. Kind is the kind as Azure reports it. AuthMode
+//               summarises how callers can authenticate. Findings is a list separated by semicolons:
+//               PUBLIC_NETWORK_OPEN - AI services account: public network access is not Disabled and the
+//               firewall default action is Allow or not set. Machine Learning workspace: public network access
+//               is not Disabled. AI Search service: public network access is not Disabled or
+//               SecuredByPerimeter and there are no IP rules.
+//               KEY_AUTH_ENABLED - AI services account or AI Search service where DisableLocalAuth is not
+//               true, so API keys are accepted.
+//               NO_CUSTOM_SUBDOMAIN - AI services account without a custom subdomain. Microsoft Entra
+//               authentication does not work on the regional endpoint, so callers can only use keys.
+//               STORAGE_KEY_ACCESS - Machine Learning workspace whose SystemDatastoresAuthMode is AccessKey or
+//               not set, so the workspace reaches its default storage account with a shared key.
+//               Project rows show no settings: the query does not read project properties. Check the parent
+//               account in ParentAccount.
+// NEXT STEP   : Give every AI resource an owner and a purpose, and record it as part of "Map AI services, MCP
+//               servers, APIs and integrations". Ask each owner which applications and agents call the
+//               resource and with which identity. Move callers to Microsoft Entra ID with managed identities,
+//               then disable key authentication. Close public network access where the callers are inside
+//               Azure, and check private endpoint coverage with CLD-ARG-08. Use the result as input to
+//               "Introduce governance for AI agents and AI-generated code".
+// MAPS TO     : Plan: map-ai, govern-ai, map-exposure | Scorecard: Agent accountability |
+//               NIST CSF 2.0: ID.AM-02, PR.AA-01, PR.IR-01 | NSM: 1.2.4, 2.2, 2.6
+// LIMITATIONS : Model deployments, connections, agents, endpoints in Machine Learning workspaces and MCP
+//               servers are not covered; model deployments are not listed in any Resource Graph table. AI
+//               services outside Azure, and AI features inside SaaS products, are not visible here. The query
+//               cannot see who holds the keys or which clients use them; only logs show that. Bot Service
+//               resources are counted in CLD-ARG-01 but not examined here. Shows only subscriptions the
+//               signed-in account can read. Values may lag a recent change.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.cognitiveservices/accounts (retrieved 2026-12-06) - kind, sku.name, identity.type, publicNetworkAccess, disableLocalAuth, networkAcls.defaultAction, networkAcls.ipRules, customSubDomainName (used for token-based authentication)
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.machinelearningservices/workspaces (retrieved 2026-12-06) - kind, identity.type, publicNetworkAccess, systemDatastoresAuthMode values AccessKey, Identity, UserDelegationSAS
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.search/searchservices (retrieved 2026-12-06) - sku.name, publicNetworkAccess, disableLocalAuth, authOptions apiKeyOnly and aadOrApiKey, networkRuleSet.ipRules
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/reference/supported-tables-resources (retrieved 2026-12-06) - accounts, accounts/projects, workspaces and searchservices in the resources table; no table for model deployments
+//   - https://learn.microsoft.com/azure/ai-services/authentication (retrieved 2026-12-07) - Entra authentication needs a custom subdomain; disable key authentication when Entra ID is used
+//   - https://learn.microsoft.com/en-us/azure/ai-services/disable-local-auth (retrieved 2026-12-06) - DisableLocalAuth true means local authentication is disabled
+//   - https://learn.microsoft.com/azure/search/search-security-enable-roles (retrieved 2026-12-07) - key-based authentication is the default; API key, role-based and both options
+//   - https://learn.microsoft.com/azure/machine-learning/how-to-disable-local-auth-storage (retrieved 2026-12-07) - workspace uses a shared key for its default storage account; identity-based access instead
+//   - https://learn.microsoft.com/azure/governance/resource-graph/samples/samples-by-category#azure-virtual-machines (retrieved 2026-12-07) - array_length in a Resource Graph sample
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+//   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-identity-management (retrieved 2026-12-06) - IM-1
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type in~ ('microsoft.cognitiveservices/accounts', 'microsoft.cognitiveservices/accounts/projects',
+                  'microsoft.machinelearningservices/workspaces', 'microsoft.search/searchservices')
+| extend Service = case(type =~ 'microsoft.cognitiveservices/accounts', 'AI services account',
+                        type =~ 'microsoft.cognitiveservices/accounts/projects', 'AI services project',
+                        type =~ 'microsoft.machinelearningservices/workspaces', 'Machine Learning workspace',
+                        'AI Search service')
+| extend Sku = iff(Service in ('AI services account', 'AI Search service'), tostring(sku.name), ''),
+         Identity = tostring(identity.type),
+         PublicNetworkAccess = iff(Service == 'AI services project', '', tostring(properties.publicNetworkAccess)),
+         FirewallDefaultAction = iff(Service == 'AI services account', tostring(properties.networkAcls.defaultAction), ''),
+         IpRuleCount = case(Service == 'AI services account', tostring(array_length(properties.networkAcls.ipRules)),
+                            Service == 'AI Search service', tostring(array_length(properties.networkRuleSet.ipRules)),
+                            ''),
+         DisableLocalAuth = iff(Service in ('AI services account', 'AI Search service'), tostring(properties.disableLocalAuth), ''),
+         CustomSubDomain = iff(Service == 'AI services account', tostring(properties.customSubDomainName), ''),
+         SearchRolesAllowed = iff(Service == 'AI Search service', tostring(properties.authOptions.aadOrApiKey), ''),
+         StorageAuthMode = iff(Service == 'Machine Learning workspace', tostring(properties.systemDatastoresAuthMode), ''),
+         ParentAccount = iff(Service == 'AI services project', tostring(split(id, '/projects/')[0]), '')
+| extend AuthMode = case(
+    Service == 'AI services account' and DisableLocalAuth =~ 'true', 'Entra ID only',
+    Service == 'AI services account' and isempty(CustomSubDomain), 'Keys only (no custom subdomain)',
+    Service == 'AI services account', 'Keys and Entra ID',
+    Service == 'AI Search service' and DisableLocalAuth =~ 'true', 'Entra ID only',
+    Service == 'AI Search service' and isnotempty(SearchRolesAllowed), 'Keys and Entra ID',
+    Service == 'AI Search service', 'Keys only',
+    '')
+// Each check is 1 when it is a finding.
+| extend PublicOpen = case(
+    Service == 'AI services account',
+        iff(PublicNetworkAccess !~ 'Disabled' and (FirewallDefaultAction =~ 'Allow' or isempty(FirewallDefaultAction)), 1, 0),
+    Service == 'Machine Learning workspace',
+        iff(PublicNetworkAccess !~ 'Disabled', 1, 0),
+    Service == 'AI Search service',
+        iff(PublicNetworkAccess !~ 'Disabled' and PublicNetworkAccess !~ 'SecuredByPerimeter'
+            and (isempty(IpRuleCount) or IpRuleCount == '0'), 1, 0),
+    0)
+| extend KeyAuth = iff(Service in ('AI services account', 'AI Search service') and DisableLocalAuth !~ 'true', 1, 0)
+| extend NoSubdomain = iff(Service == 'AI services account' and isempty(CustomSubDomain), 1, 0)
+| extend StorageKey = iff(Service == 'Machine Learning workspace'
+                          and (StorageAuthMode =~ 'AccessKey' or isempty(StorageAuthMode)), 1, 0)
+| extend FindingCount = PublicOpen + KeyAuth + NoSubdomain + StorageKey
+| extend Findings = strcat(
+    iff(PublicOpen == 1, 'PUBLIC_NETWORK_OPEN;', ''),
+    iff(KeyAuth == 1, 'KEY_AUTH_ENABLED;', ''),
+    iff(NoSubdomain == 1, 'NO_CUSTOM_SUBDOMAIN;', ''),
+    iff(StorageKey == 1, 'STORAGE_KEY_ACCESS;', ''))
+| project Resource = name, Service, Kind = kind, ResourceGroup = resourceGroup, SubscriptionId = subscriptionId,
+          Location = location, Sku, Identity, AuthMode, PublicNetworkAccess, FirewallDefaultAction,
+          IpRuleCount, DisableLocalAuth, CustomSubDomain, StorageAuthMode, ParentAccount, FindingCount,
+          Findings, id
+| order by FindingCount desc, id asc

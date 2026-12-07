@@ -1,0 +1,72 @@
+// TITLE       : Successful logons that used NTLMv1 or LM, from Windows security event 4624
+// ID          : TLS-LAW-01
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : Which accounts, workstations and servers still authenticate with NTLMv1 or LM, and how often?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : SecurityEvent
+// PREREQS     : Windows security events collected into the SecurityEvent table, for example with the
+//               Windows Security Events via AMA connector in Microsoft Sentinel. Event 4624 is included in
+//               the Minimal and Common event sets. Logon success auditing on the domain controllers, where
+//               Microsoft's guidance looks for these events, and on member servers if you also want the
+//               server view. Read access to the workspace.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : NTLMv1 is a legacy authentication protocol that Microsoft deprecated in June 2024 and
+//               removed from Windows 11 version 24H2 and Windows Server 2025. Microsoft's guidance is to find
+//               the applications and services that still use it before disabling it, by auditing event
+//               4624 on the domain controllers. NSM measure 2.3.3 asks you to deactivate what you do not
+//               need, and 2.7.2 to use recommended algorithms. Anything this query finds will break when
+//               NTLMv1 is turned off, so it needs an owner and a fix first.
+// HOW TO RUN  : Azure portal > Log Analytics workspace > Logs (or Microsoft Sentinel > Logs). Paste the query
+//               below the header, or run
+//               tools/Invoke-LawQuery.ps1 -Path ./06-tls-and-legacy-protocols/law-ntlmv1-logons.kql
+//               -WorkspaceId <workspace GUID>
+// PARAMETERS  : lookback         - how far back to look. Default 14 days.
+//               legacyPackages   - package names that count as legacy. Default "NTLM V1" and "LM".
+//               excludeAnonymous - leave out ANONYMOUS LOGON events. Default true, as Microsoft advises.
+// HOW TO READ : One row per computer, account, workstation, source address, logon type and package.
+//               Computer is the server or domain controller that logged the event. WorkstationName and
+//               IpAddress show where the logon came from. Package is the NTLM package recorded in the
+//               event ("Package Name (NTLM only)"). KeyLengths lists the session key lengths seen; Microsoft
+//               says to look out for values other than 128. Every row is a candidate finding. The query
+//               checks both LmPackageName and PackageName because the column descriptions on Learn do not
+//               make clear which one holds the package name.
+// NEXT STEP   : For each source, find the owner of the application or device and move it to NTLMv2 or
+//               Kerberos. When no rows remain for a full audit period, set LmCompatibilityLevel to 5 on the
+//               domain controllers (send NTLMv2 only, refuse LM and NTLM); TLS-CMP-03 shows the current
+//               level. Keep the result as evidence for the plan task "Review segmentation, administrative
+//               access and lateral movement risk" and record the date NTLMv1 was switched off.
+// MAPS TO     : Plan: review-boundaries, inventory-cryptography | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.AA-01, PR.DS-02 | NSM: 2.3.3, 2.7.2
+// LIMITATIONS : Microsoft documents false positives: event 4624 can show NTLM V1 when NTLMv2 was used, for
+//               example when a Windows Server 2003 domain controller validated the logon, or with some
+//               third-party SMB clients that fall back to legacy negotiation. ANONYMOUS LOGON is logged as
+//               NTLM V1 without being NTLMv1 use. Only computers whose security events reach the workspace
+//               are covered. If the Security log is collected through a data collection rule into the Event
+//               table instead (Azure Monitor Agent without the Sentinel connector), this query returns
+//               nothing; adapt it to the Event table.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/securityevent (retrieved 2026-12-06) - table schema: EventID, LmPackageName, PackageName, KeyLength, TargetUserName, WorkstationName, IpAddress, LogonTypeName
+//   - https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/audit-domain-controller-ntlmv1 (retrieved 2026-12-06) - audit NTLMv1 with event 4624 on domain controllers, ignore ANONYMOUS LOGON, LMCompatibilityLevel 5
+//   - https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4624 (retrieved 2026-12-06) - Package Name values NTLM V1, NTLM V2, LM; key length other than 128
+//   - https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/authentication-package-listed-as-ntlmv1-security-audit-event (retrieved 2026-12-06) - known false positives for NTLM V1 in event 4624
+//   - https://learn.microsoft.com/en-us/azure/sentinel/windows-security-event-id-reference (retrieved 2026-12-06) - event 4624 in the Minimal and Common sets
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/vm/data-collection-windows-events (retrieved 2026-12-06) - Security log through a data collection rule goes to the Event table
+//   - https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features (retrieved 2026-12-07) - NTLM deprecated June 2024, NTLMv1 removed in Windows 11 24H2 and Windows Server 2025
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;                                // how far back to look
+let legacyPackages = dynamic(["NTLM V1", "LM"]);   // package names that count as legacy
+let excludeAnonymous = true;                       // leave out ANONYMOUS LOGON, which is logged as NTLM V1
+SecurityEvent
+| where TimeGenerated > ago(lookback)
+| where EventID == 4624
+| where LmPackageName in (legacyPackages) or PackageName in (legacyPackages)
+| where not(excludeAnonymous and TargetUserName =~ "ANONYMOUS LOGON")
+| extend Package = iff(LmPackageName in (legacyPackages), LmPackageName, PackageName)
+| summarize Logons = count(), KeyLengths = make_set(KeyLength), FirstSeen = min(TimeGenerated),
+            LastSeen = max(TimeGenerated)
+            by Computer, TargetDomainName, TargetUserName, WorkstationName, IpAddress, LogonTypeName, Package
+| project Computer, TargetDomainName, TargetUserName, WorkstationName, IpAddress, LogonTypeName, Package,
+          Logons, KeyLengths, FirstSeen, LastSeen
+| order by Logons desc

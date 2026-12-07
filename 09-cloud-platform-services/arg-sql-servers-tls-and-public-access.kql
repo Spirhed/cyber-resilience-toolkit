@@ -1,0 +1,88 @@
+// TITLE       : Azure SQL logical servers and managed instances: minimum TLS, public access and Entra-only sign-in
+// ID          : CLD-ARG-03
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which Azure SQL logical servers and managed instances accept TLS below 1.2, are reachable on a
+//               public endpoint, or still allow SQL authentication next to Microsoft Entra ID?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A logical server with public network access enabled can be reached on its public endpoint from
+//               every address its firewall rules allow, and a firewall rule of 0.0.0.0 allows all Azure-internal
+//               addresses. A managed instance with the public data endpoint enabled is reachable from outside
+//               its virtual network. When Microsoft Entra-only authentication is off, SQL logins with passwords
+//               work next to Entra ID. Microsoft announced that support for TLS 1.0 and 1.1 in Azure SQL would
+//               end on 31 August 2025. Microsoft cloud security benchmark NS-2, DP-3 and IM-1 cover network controls,
+//               encryption in transit and central identity; NSM ICT Security Principles 2.6 and 2.7.2 apply.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-sql-servers-tls-and-public-access.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters.
+// HOW TO READ : One row per logical server or managed instance, most findings first. An empty value means the
+//               property is not in the resource record. Findings is a list separated by semicolons:
+//               TLS_BELOW_1_2 - MinimalTlsVersion is 1.0 or 1.1.
+//               TLS_MINIMUM_NOT_SET - MinimalTlsVersion is None or empty, so the server does not state a
+//               minimum.
+//               PUBLIC_NETWORK_ACCESS - logical server with public network access not Disabled or
+//               SecuredByPerimeter. Who can connect then depends on firewall rules, which this query cannot see.
+//               PUBLIC_DATA_ENDPOINT - managed instance with the public data endpoint enabled.
+//               SQL_AUTH_ALLOWED - EntraOnlyAuthentication is false.
+//               ENTRA_ONLY_UNKNOWN - the value is not in Resource Graph. Check the Microsoft Entra ID page of
+//               the server in the portal.
+// NEXT STEP   : Give every server with findings an owner and a date. Set the minimum TLS version to 1.2. Where
+//               public access is enabled, list the firewall rules in the portal, remove 0.0.0.0 and broad
+//               ranges nobody can explain, and plan a private endpoint (check coverage with CLD-ARG-08). Plan
+//               Entra-only authentication with the application owners, after you have found the SQL logins in
+//               use. Keep the CSV as evidence for "Map all internet-exposed infrastructure" and "Begin a
+//               cryptographic inventory".
+// MAPS TO     : Plan: map-exposure, inventory-cryptography | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.IR-01, PR.DS-02, PR.AA-01 | NSM: 2.2, 2.6, 2.7.2
+// LIMITATIONS : Server firewall rules (microsoft.sql/servers/firewallrules) are not listed in any Resource
+//               Graph table, so the query cannot show which addresses are allowed. It does not see databases,
+//               elastic pools, virtual network rules, auditing or the logins in use. A TLS value below 1.2 may
+//               no longer be honoured after the retirement date, but it still shows a setting nobody has
+//               reviewed. Shows only subscriptions the signed-in account can read. Values may lag a recent
+//               change.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.sql/servers (retrieved 2026-12-06) - minimalTlsVersion, publicNetworkAccess, administrators.azureADOnlyAuthentication, administrators.administratorType
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.sql/managedinstances (retrieved 2026-12-06) - minimalTlsVersion, publicDataEndpointEnabled, administrators.azureADOnlyAuthentication
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.sql/servers/firewallrules (retrieved 2026-12-06) - 0.0.0.0 stands for all Azure-internal IP addresses
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/reference/supported-tables-resources (retrieved 2026-12-06) - servers and managedinstances listed, firewallrules not listed
+//   - https://learn.microsoft.com/en-us/azure/azure-sql/database/connectivity-settings (retrieved 2026-12-06) - default minimum TLS and the end of TLS 1.0 and 1.1 on 31 August 2025
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - supported operators in Resource Graph
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+//   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-network-security (retrieved 2026-12-06) - NS-2
+//   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-data-protection (retrieved 2026-12-06) - DP-3
+//   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-identity-management (retrieved 2026-12-06) - IM-1
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type in~ ('microsoft.sql/servers', 'microsoft.sql/managedinstances')
+| extend Kind = iff(type =~ 'microsoft.sql/servers', 'Logical server', 'Managed instance')
+| extend MinimalTlsVersion = tostring(properties.minimalTlsVersion),
+         PublicNetworkAccess = iff(Kind == 'Logical server', tostring(properties.publicNetworkAccess), ''),
+         PublicDataEndpoint = iff(Kind == 'Managed instance', tostring(properties.publicDataEndpointEnabled), ''),
+         EntraOnlyAuthentication = tostring(properties.administrators.azureADOnlyAuthentication),
+         EntraAdminType = tostring(properties.administrators.administratorType)
+// Each check is 1 when it is a finding.
+| extend TlsBelow12 = iff(MinimalTlsVersion in ('1.0', '1.1'), 1, 0)
+| extend TlsNotSet = iff(isempty(MinimalTlsVersion) or MinimalTlsVersion =~ 'None', 1, 0)
+| extend PublicAccess = iff(Kind == 'Logical server' and PublicNetworkAccess !~ 'Disabled'
+                            and PublicNetworkAccess !~ 'SecuredByPerimeter', 1, 0)
+| extend PublicEndpoint = iff(Kind == 'Managed instance' and PublicDataEndpoint =~ 'true', 1, 0)
+| extend SqlAuth = iff(EntraOnlyAuthentication =~ 'false', 1, 0)
+| extend EntraUnknown = iff(isempty(EntraOnlyAuthentication), 1, 0)
+| extend FindingCount = TlsBelow12 + TlsNotSet + PublicAccess + PublicEndpoint + SqlAuth + EntraUnknown
+| extend Findings = strcat(
+    iff(TlsBelow12 == 1, 'TLS_BELOW_1_2;', ''),
+    iff(TlsNotSet == 1, 'TLS_MINIMUM_NOT_SET;', ''),
+    iff(PublicAccess == 1, 'PUBLIC_NETWORK_ACCESS;', ''),
+    iff(PublicEndpoint == 1, 'PUBLIC_DATA_ENDPOINT;', ''),
+    iff(SqlAuth == 1, 'SQL_AUTH_ALLOWED;', ''),
+    iff(EntraUnknown == 1, 'ENTRA_ONLY_UNKNOWN;', ''))
+| project Server = name, Kind, ResourceGroup = resourceGroup, SubscriptionId = subscriptionId,
+          Location = location, MinimalTlsVersion, PublicNetworkAccess, PublicDataEndpoint,
+          EntraOnlyAuthentication, EntraAdminType, FindingCount, Findings, id
+| order by FindingCount desc, id asc

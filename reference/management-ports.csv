@@ -1,0 +1,17 @@
+Port,Transport,Service,IanaServiceName,IanaDescription,WhyListed,SourceUrl,VerifiedOn
+21,tcp,FTP control,ftp,File Transfer Protocol [Control],File transfer. Plain FTP sends user names and passwords unencrypted,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=21,2026-12-06
+22,tcp,SSH,ssh,The Secure Shell (SSH) Protocol,Remote shell administration,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=22,2026-12-06
+23,tcp,Telnet,telnet,Telnet,Remote terminal. Sends user names and passwords unencrypted,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=23,2026-12-06
+135,tcp,RPC endpoint mapper,epmap,DCE endpoint resolution,Entry point for Windows RPC services used in remote administration,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=135,2026-12-06
+137,udp,NetBIOS name service,netbios-ns,NETBIOS Name Service,Legacy Windows name resolution,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=137,2026-12-06
+138,udp,NetBIOS datagram service,netbios-dgm,NETBIOS Datagram Service,Legacy Windows browsing and datagrams,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=138,2026-12-06
+139,tcp,NetBIOS session service,netbios-ssn,NETBIOS Session Service,Legacy Windows file sharing (SMB over NetBIOS),https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=139,2026-12-06
+161,udp,SNMP,snmp,SNMP,Monitoring and management of network devices and servers,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=161,2026-12-06
+389,tcp,LDAP,ldap,Lightweight Directory Access Protocol,Directory access,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=389,2026-12-06
+445,tcp,SMB,microsoft-ds,Microsoft-DS,Windows file sharing and remote administration,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=445,2026-12-06
+1433,tcp,Microsoft SQL Server,ms-sql-s,Microsoft-SQL-Server,Database engine,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=1433,2026-12-06
+3389,tcp,Remote Desktop (RDP),ms-wbt-server,MS WBT Server,Remote desktop administration,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=3389,2026-12-06
+3389,udp,Remote Desktop (RDP),ms-wbt-server,MS WBT Server,Remote desktop administration (UDP transport),https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=3389,2026-12-06
+5900,tcp,VNC (RFB),rfb,Remote Framebuffer,Remote desktop (VNC),https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=5900,2026-12-06
+5985,tcp,WinRM over HTTP,wsman,WBEM WS-Management HTTP,PowerShell remoting and Windows remote management,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=5985,2026-12-06
+5986,tcp,WinRM over HTTPS,wsmans,WBEM WS-Management HTTP over TLS/SSL,PowerShell remoting and Windows remote management over TLS,https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml?search=5986,2026-12-06

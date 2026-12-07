@@ -1,0 +1,64 @@
+// TITLE       : Azure Policy non-compliance per assignment and policy, with the assignment's enforcement mode
+// ID          : CFG-ARG-03
+// CATEGORY    : 07-secure-configuration
+// QUESTION    : Which Azure Policy assignments have non-compliant resources, how many, and which of those
+//               assignments are set not to enforce their effect?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : PolicyResources
+// PREREQS     : Azure Policy assignments on the subscriptions or management groups in scope. Reader on the
+//               scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Azure Policy is where the approved configuration for Azure resources is written down. A policy
+//               that reports non-compliance nobody acts on, or an assignment set to DoNotEnforce, is hardening
+//               that exists on paper only. NSM ICT Security Principles 2.3.4 and 2.3.5 ask for standard
+//               configurations and for verification that the active configuration complies. This query shows
+//               where it does not, per assignment, so the owner of each assignment can act.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./07-secure-configuration/arg-policy-noncompliance-by-assignment.kql -UseTenantScope
+//               Tenant or management group scope also brings in assignments made above the subscriptions.
+// PARAMETERS  : None.
+// HOW TO READ : One row per assignment and policy definition with at least one non-compliant resource.
+//               nonCompliantResources is the number of distinct resources. definitionReferenceId names the
+//               policy inside an initiative. definitionAction is the policy effect (for example audit or deny).
+//               enforcementMode DoNotEnforce means the assignment evaluates and reports but does not enforce its
+//               effect. assignmentName is empty when the assignment is outside the scope the account can read.
+//               id is the assignment ID.
+// NEXT STEP   : For each assignment with many non-compliant resources, name the owner and decide: remediate,
+//               exempt with a reason and an expiry date, or change the policy. List every DoNotEnforce
+//               assignment and decide whether it should enforce. Keep the result as evidence for "Remove
+//               unnecessary exposure" and as the baseline for "Establish continuous security validation".
+// MAPS TO     : Plan: validate-security, reduce-exposure | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: PR.PS-01 | NSM: 2.3.4, 2.3.5
+// LIMITATIONS : Shows the latest compliance state only, with no history. A policy that is not assigned cannot be
+//               non-compliant, so gaps in the set of assigned policies do not show here. Exempt resources are not
+//               counted. Results are limited to the scope the account can read.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/governance/policy/samples/resource-graph-samples (retrieved 2026-12-06) - sample queries on PolicyResources
+//   - https://learn.microsoft.com/en-us/rest/api/policyinsights/policy-states/list-query-results-for-subscription (retrieved 2026-12-06) - policy state properties
+//   - https://learn.microsoft.com/en-us/azure/governance/policy/concepts/assignment-structure (retrieved 2026-12-06) - enforcementMode
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.authorization/2022-06-01/policyassignments (retrieved 2026-12-06) - assignment properties
+// VALIDATION  : schema-checked 2026-12-07
+
+PolicyResources
+| where type =~ 'microsoft.policyinsights/policystates'
+| where tostring(properties.complianceState) =~ 'NonCompliant'
+| extend assignmentId = tolower(tostring(properties.policyAssignmentId)),
+         resourceId = tolower(tostring(properties.resourceId)),
+         definitionId = tolower(tostring(properties.policyDefinitionId)),
+         definitionReferenceId = tostring(properties.policyDefinitionReferenceId),
+         definitionAction = tostring(properties.policyDefinitionAction)
+// One row per resource first, so that each resource is counted once per assignment and policy.
+| summarize by assignmentId, definitionId, definitionReferenceId, definitionAction, resourceId
+| summarize nonCompliantResources = count()
+            by assignmentId, definitionId, definitionReferenceId, definitionAction
+| join kind=leftouter (
+    PolicyResources
+    | where type =~ 'microsoft.authorization/policyassignments'
+    | project assignmentId = tolower(id), assignmentName = tostring(properties.displayName),
+              enforcementMode = tostring(properties.enforcementMode),
+              assignmentScope = tostring(properties.scope)
+  ) on assignmentId
+| project assignmentName, enforcementMode, definitionAction, definitionReferenceId, nonCompliantResources,
+          assignmentScope, definitionId, id = assignmentId
+| order by nonCompliantResources desc

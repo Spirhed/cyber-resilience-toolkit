@@ -1,0 +1,67 @@
+// TITLE       : Secure configuration checks that fail on onboarded devices, per device
+// ID          : CFG-MDE-01
+// CATEGORY    : 07-secure-configuration
+// QUESTION    : Which applicable secure configuration checks fail on our onboarded devices, and on which devices?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmSecureConfigurationAssessment, DeviceTvmSecureConfigurationAssessmentKB, DeviceInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability Management.
+//               A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : An approved baseline that is not applied protects nothing. Defender Vulnerability Management
+//               assesses every onboarded device against its secure configuration checks and records which
+//               applicable checks fail. NSM ICT Security Principles 2.3.4 and 2.3.5 ask for standard security
+//               configurations and for proof that the running configuration matches the approved one. This
+//               query gives that proof for onboarded devices, or shows where it is missing.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./07-secure-configuration/mde-secure-configuration-noncompliant.kql
+// PARAMETERS  : minImpact - lowest ConfigurationImpact to include (0 to 10). Default 0 keeps all checks. Set
+//                           it to 7 to start with the checks that weigh most.
+//               deviceAge - how recent the device record in DeviceInfo must be. Default 7 days.
+// HOW TO READ : One row per failing check per device. ConfigurationImpact is the rated impact of the check on
+//               the overall configuration score (1 to 10). IsExpectedUserImpact says whether fixing the
+//               setting is expected to affect users. ConfigurationBenchmarks lists the industry benchmarks
+//               that recommend the same setting. MachineGroup, IsInternetFacing and ExposureLevel are empty
+//               when the device has not reported to DeviceInfo within deviceAge. Every row is a finding
+//               unless the setting is covered by a documented exception.
+// NEXT STEP   : Start with internet-facing devices and the highest impact. For each check, name the owner of
+//               the baseline that should set it (Intune, Group Policy or Configuration Manager), decide fix
+//               or exception, and set a date. Record each exception with a reason and an expiry date. Keep
+//               the CSV: the failing checks per device are the baseline for the task "Establish continuous
+//               security validation", and the open findings feed "Remove unnecessary exposure".
+// MAPS TO     : Plan: reduce-exposure, validate-security | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: PR.PS-01, ID.RA-01 | NSM: 2.3.4, 2.3.5
+// LIMITATIONS : The assessment table holds the current state of each check. Its Timestamp is the time of the
+//               last assessment, so the query has no lookback filter and shows no history. The DeviceTvm
+//               tables exist only in Defender XDR advanced hunting and return no rows in Microsoft Sentinel.
+//               Only onboarded devices and the checks Microsoft has defined are covered; your own baseline
+//               may set more or different values. Advanced hunting returns at most 100,000 rows: raise
+//               minImpact if the result is cut off.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsecureconfigurationassessment-table (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsecureconfigurationassessmentkb-table (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/defender-endpoint/api/get-assessment-secure-config (retrieved 2026-12-06) - meaning of the assessment fields
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-overview (retrieved 2026-12-06) - data retention and result limits
+// VALIDATION  : schema-checked 2026-12-07
+
+let minImpact = 0.0;    // lowest ConfigurationImpact to include (0 to 10)
+let deviceAge = 7d;     // how recent the device record must be
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(deviceAge)
+    | summarize arg_max(Timestamp, MachineGroup, IsInternetFacing, ExposureLevel) by DeviceId
+    | project DeviceId, MachineGroup, IsInternetFacing, ExposureLevel;
+let checkInfo =
+    DeviceTvmSecureConfigurationAssessmentKB
+    | project ConfigurationId, ConfigurationName, RiskDescription, ConfigurationBenchmarks;
+DeviceTvmSecureConfigurationAssessment
+// tobool() accepts both boolean and 0/1 values, so the filter does not depend on how the column is typed.
+| where tobool(IsApplicable) and not(tobool(IsCompliant))
+| where todouble(ConfigurationImpact) >= minImpact
+| join kind=leftouter checkInfo on ConfigurationId
+| join kind=leftouter latestDevice on DeviceId
+| project DeviceName, OSPlatform, MachineGroup, IsInternetFacing, ExposureLevel, ConfigurationCategory,
+          ConfigurationSubcategory, ConfigurationImpact, ConfigurationName, ConfigurationId,
+          IsExpectedUserImpact, RiskDescription, ConfigurationBenchmarks, LastAssessed = Timestamp, DeviceId
+| order by ConfigurationImpact desc, DeviceName asc

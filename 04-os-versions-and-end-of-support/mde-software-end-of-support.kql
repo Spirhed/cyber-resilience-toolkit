@@ -1,0 +1,56 @@
+// TITLE       : Software and operating systems that Defender tags as end of support, per device
+// ID          : OSV-MDE-02
+// CATEGORY    : 04-os-versions-and-end-of-support
+// QUESTION    : Which installed software and operating system versions has Defender Vulnerability Management tagged as past or near end of support, and on which devices?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmSoftwareInventory, DeviceInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability Management
+//               software inventory. A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Software past end of support receives no security updates. Microsoft's guidance for
+//               Defender Vulnerability Management is to plan removal or replacement before the end-of-support
+//               date. This query uses Defender's own lifecycle data, so it can also show software that is not
+//               in this toolkit's reference files. The documented example of a tagged version is a Windows
+//               build, so operating systems are covered as well as applications.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./04-os-versions-and-end-of-support/mde-software-end-of-support.kql
+// PARAMETERS  : lookback - how recent the device record must be for the device details. Default 14 days.
+// HOW TO READ : One row per software version per device. EndOfSupportStatus is EOS Software (the product
+//               has ended), EOS Version (this version has ended), or Upcoming EOS Version or Upcoming EOS
+//               Software (ends soon). DaysLeft is negative when the date has passed. Rows with no device
+//               details are devices without a DeviceInfo record in the lookback period. Internet-facing
+//               devices with ended software come first in the plan.
+// NEXT STEP   : For each software version, decide: update to a supported version, remove, or replace. Give
+//               each decision an owner and a date. Systems that cannot be updated go in the register of
+//               unsupported systems with isolation and compensating controls. The result is evidence for
+//               the tasks "Reassess the organisation's cyber risk" and "Review supply chains, firmware and
+//               critical infrastructure".
+// MAPS TO     : Plan: reassess-risk, review-dependencies | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-08, PR.PS-02 | NSM: 1.2.4, 2.3.1
+// LIMITATIONS : The software inventory table has no timestamp column. It is an inventory, so there is no
+//               time filter and no history. It exists only in Defender XDR advanced hunting and returns no
+//               rows in Microsoft Sentinel. Microsoft documents the end-of-support capability as available
+//               only for Windows products, and upcoming end-of-support tags appear at most six months ahead.
+//               A product that Defender has no lifecycle data for is not tagged. Devices that are not
+//               onboarded are not covered.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsoftwareinventory-table (retrieved 2026-12-07) - table schema, EndOfSupportStatus and EndOfSupportDate, not ingested into Sentinel
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-07) - table schema
+//   - https://learn.microsoft.com/en-us/defender-endpoint/api/get-assessment-software-inventory (retrieved 2026-12-07) - EndOfSupportStatus values
+//   - https://learn.microsoft.com/en-us/defender-vulnerability-management/tvm-end-of-support-software (retrieved 2026-12-07) - end-of-support tags, Windows products only, six months ahead
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;     // how recent the device record must be for the device details
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(lookback)
+    | summarize arg_max(Timestamp, MachineGroup, DeviceType, IsInternetFacing, OSBuild) by DeviceId;
+DeviceTvmSoftwareInventory
+| where isnotempty(EndOfSupportStatus) and EndOfSupportStatus != "None"
+| extend DaysLeft = datetime_diff('day', EndOfSupportDate, now())
+| join kind=leftouter latestDevice on DeviceId
+| project DeviceName, OSPlatform, OSVersion, OSBuild, MachineGroup, DeviceType, IsInternetFacing,
+          SoftwareVendor, SoftwareName, SoftwareVersion, EndOfSupportStatus, EndOfSupportDate, DaysLeft,
+          DeviceId
+| order by DaysLeft asc, SoftwareName asc, DeviceName asc

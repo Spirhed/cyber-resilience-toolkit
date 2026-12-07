@@ -1,0 +1,84 @@
+// TITLE       : App Service and Function apps: HTTPS only, minimum TLS version and public endpoint
+// ID          : CLD-ARG-04
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which web apps and function apps serve plain HTTP, accept TLS below 1.2, or have a public
+//               endpoint?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources, AppServiceResources
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Web apps and function apps are often the first platform services an organisation publishes on
+//               the internet. When HTTPS only is off, the app answers plain HTTP requests without redirecting
+//               them. Microsoft describes TLS 1.0 and 1.1 as legacy protocols that are no longer considered
+//               secure, and sets the minimum to TLS 1.2 by default, so a lower value is a deliberate or
+//               inherited exception. NSM ICT Security Principles 2.7.2 and 2.7.4 ask for encryption with
+//               recommended algorithms when data is transferred, and Microsoft cloud security benchmark DP-3
+//               asks for encryption of data in transit.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-app-service-tls-and-https.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters.
+// HOW TO READ : One row per app (production slot), most findings first. Kind is the app kind as Azure reports
+//               it, for example functionapp for a function app. MinTlsVersion comes from the web configuration
+//               in the AppServiceResources table. Findings is a list separated by semicolons:
+//               HTTPS_ONLY_OFF - HttpsOnly is false or not set.
+//               TLS_BELOW_1_2 - MinTlsVersion is 1.0 or 1.1.
+//               TLS_SETTING_NOT_FOUND - no web configuration row was found for the app. Check the TLS
+//               setting in the portal.
+//               PublicEndpoint is Enabled when public network access is not Disabled. That is expected for an
+//               app that serves internet users, and a finding for an app that only serves internal users.
+//               Access restrictions can still limit who reaches it; this query cannot see them.
+// NEXT STEP   : Give every app with findings an owner and a date. Turn on HTTPS only and set the minimum TLS
+//               version to 1.2 after you have checked that no client depends on older versions. For internal
+//               apps, close the public endpoint or restrict it, and check private endpoint coverage with
+//               CLD-ARG-08. Keep the CSV as evidence for "Map all internet-exposed infrastructure" and "Begin a
+//               cryptographic inventory".
+// MAPS TO     : Plan: map-exposure, inventory-cryptography | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.DS-02, PR.IR-01 | NSM: 2.7.2, 2.7.4
+// LIMITATIONS : The site configuration (siteConfig) is not returned on normal reads of the app, so the query
+//               takes only MinTlsVersion from AppServiceResources, the one property a Learn sample reads there.
+//               It does not show the SCM (Kudu) TLS version, FTPS state, access restrictions, minimum cipher
+//               suite or basic publishing credentials; the policy resource for basic publishing credentials is
+//               not listed in any Resource Graph table. Deployment slots and static web apps are not included.
+//               Custom domain certificates are covered in ../05-certificates/. Shows only subscriptions the
+//               signed-in account can read.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.web/sites (retrieved 2026-12-06) - httpsOnly, publicNetworkAccess, clientCertEnabled, clientCertMode; siteConfig not returned on normal reads
+//   - https://learn.microsoft.com/azure/templates/microsoft.web/2025-03-01/sites/config (retrieved 2026-12-06) - minTlsVersion values 1.0, 1.1, 1.2, 1.3
+//   - https://learn.microsoft.com/azure/governance/resource-graph/samples/samples-by-category#azure-app-service (retrieved 2026-12-06) - AppServiceResources sample that reads properties.MinTlsVersion
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/reference/supported-tables-resources (retrieved 2026-12-06) - microsoft.web/sites/config in appserviceresources; basicpublishingcredentialspolicies not listed
+//   - https://learn.microsoft.com/en-us/azure/app-service/overview-tls (retrieved 2026-12-06) - minimum TLS 1.2 by default, TLS 1.0 and 1.1 legacy
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - one cross-table join per query, join flavors
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+//   - https://learn.microsoft.com/azure/service-health/azure-resource-graph-overview (retrieved 2026-12-07) - kind column, for example functionapp
+//   - https://learn.microsoft.com/en-us/security/benchmark/azure/mcsb-data-protection (retrieved 2026-12-06) - DP-3
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.web/sites'
+| extend SiteId = tolower(id),
+         HttpsOnly = tostring(properties.httpsOnly),
+         PublicNetworkAccess = tostring(properties.publicNetworkAccess),
+         ClientCertEnabled = tostring(properties.clientCertEnabled),
+         ClientCertMode = tostring(properties.clientCertMode)
+| join kind=leftouter (
+    AppServiceResources
+    | where type =~ 'microsoft.web/sites/config'
+    | project SiteId = tolower(tostring(split(id, '/config/')[0])), MinTlsVersion = tostring(properties.MinTlsVersion)
+  ) on SiteId
+// Each check is 1 when it is a finding.
+| extend HttpAllowed = iff(HttpsOnly !~ 'true', 1, 0)
+| extend TlsBelow12 = iff(MinTlsVersion in ('1.0', '1.1'), 1, 0)
+| extend TlsNotFound = iff(isempty(MinTlsVersion), 1, 0)
+| extend PublicEndpoint = iff(PublicNetworkAccess =~ 'Disabled', 'Disabled', 'Enabled')
+| extend FindingCount = HttpAllowed + TlsBelow12 + TlsNotFound
+| extend Findings = strcat(
+    iff(HttpAllowed == 1, 'HTTPS_ONLY_OFF;', ''),
+    iff(TlsBelow12 == 1, 'TLS_BELOW_1_2;', ''),
+    iff(TlsNotFound == 1, 'TLS_SETTING_NOT_FOUND;', ''))
+| project App = name, Kind = kind, ResourceGroup = resourceGroup, SubscriptionId = subscriptionId,
+          Location = location, HttpsOnly, MinTlsVersion, PublicEndpoint, PublicNetworkAccess,
+          ClientCertEnabled, ClientCertMode, FindingCount, Findings, id
+| order by FindingCount desc, id asc

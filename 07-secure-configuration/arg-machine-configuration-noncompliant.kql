@@ -1,0 +1,72 @@
+// TITLE       : Machine configuration (guest configuration) settings that are not compliant, per machine
+// ID          : CFG-ARG-01
+// CATEGORY    : 07-secure-configuration
+// QUESTION    : Which Azure and Azure Arc-enabled machines fail a machine configuration assignment, which
+//               settings fail, and why?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : GuestConfigurationResources
+// PREREQS     : Azure Policy machine configuration (formerly guest configuration) assignments on Azure virtual
+//               machines or Azure Arc-enabled servers, for example the Azure security baseline for Windows or
+//               Linux. Reader on the subscriptions or management groups in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Machine configuration audits settings inside the operating system and reports every failing
+//               setting with a reason. With a security baseline assigned, the report shows how far each
+//               running machine is from the approved configuration. NSM ICT Security Principles 2.3.5 asks to
+//               verify that active configurations comply with the approved ones; this is that check for
+//               machines in Azure and Azure Arc.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./07-secure-configuration/arg-machine-configuration-noncompliant.kql
+// PARAMETERS  : None. To look at one machine, add | where machine =~ 'web01' at the end.
+// HOW TO READ : One row per failing setting per machine and reason. machineType is Microsoft.Compute for Azure
+//               virtual machines and Microsoft.HybridCompute for Azure Arc-enabled servers. configuration is
+//               the assigned configuration, setting the checked setting, settingStatus the status of the
+//               setting as the report gives it, reason the explanation from the latest report. An assignment
+//               that is non-compliant but has no setting details in its report gives one row with an empty
+//               setting and settingStatus. lastChecked is when compliance was last checked.
+// NEXT STEP   : Count rows per configuration and setting to see which baseline settings fail most. For each,
+//               decide fix or documented exception, with an owner and a date. Settings that fail on every
+//               machine usually point to the build image or a missing policy, not to the machines. Re-run after
+//               the change and keep both results as evidence for "Establish continuous security validation".
+// MAPS TO     : Plan: validate-security, reduce-exposure | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: PR.PS-01 | NSM: 2.3.4, 2.3.5
+// LIMITATIONS : Covers only machines with a machine configuration assignment, and only the settings the
+//               assigned configuration checks. Machines outside Azure and Azure Arc are not covered. The data is
+//               the latest report, with no history. Resource Graph lets mv-expand produce 128 rows per record
+//               by default and 2,000 at most. The query asks for 2,000, so a report with more settings or
+//               reasons than that is cut short. The Resource Graph sample compares a setting's
+//               complianceStatus with true, while the Az.GuestConfiguration reference describes it as text
+//               (Compliant, NonCompliant or Pending). The query treats both true and Compliant as compliant
+//               and lists every other value. Results are limited to the subscriptions the account can read.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/governance/policy/samples/resource-graph-samples-guest-configuration (retrieved 2026-12-07) - sample queries, report structure and reasons; the setting test complianceStatus == true
+//   - https://learn.microsoft.com/dotnet/api/microsoft.azure.powershell.cmdlets.guestconfiguration.models.iassignmentreportresource.compliancestatus?view=az-ps-latest (retrieved 2026-12-07) - report resource complianceStatus is a string: Compliant, NonCompliant, Pending
+//   - https://learn.microsoft.com/en-us/azure/governance/machine-configuration/how-to/view-compliance (retrieved 2026-12-06) - compliance reporting
+//   - https://learn.microsoft.com/en-us/rest/api/guestconfiguration/guest-configuration-assignments/get (retrieved 2026-12-06) - assignment properties
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - tables and operators; mv-expand row limit 128 by default and 2,000 at most
+// VALIDATION  : schema-checked 2026-12-07
+
+GuestConfigurationResources
+| where type =~ 'microsoft.guestconfiguration/guestconfigurationassignments'
+| where tostring(properties.complianceStatus) =~ 'NonCompliant'
+| project id, assignmentName = name, subscriptionId, resourceGroup,
+          targetResourceId = tostring(properties.targetResourceId),
+          configuration = tostring(properties.guestConfiguration.name),
+          assignmentType = tostring(properties.guestConfiguration.assignmentType),
+          lastChecked = todatetime(properties.lastComplianceStatusChecked),
+          resources = properties.latestAssignmentReport.resources
+// Keep assignments with an empty report: an empty array would otherwise drop the row in mv-expand.
+| extend resources = iff(isnull(resources[0]), dynamic([{}]), resources)
+| mv-expand resources limit 2000
+| extend reasons = resources.reasons
+| extend reasons = iff(isnull(reasons[0]), dynamic([{}]), reasons)
+| mv-expand reasons limit 2000
+// The sample compares the setting status with true; the Az.GuestConfiguration reference gives it as text.
+// Leave out both forms of compliant and keep every other value, including Pending and empty.
+| extend settingStatus = tostring(resources.complianceStatus)
+| where not(settingStatus =~ 'true' or settingStatus =~ 'Compliant')
+| extend vmid = split(targetResourceId, '/')
+| project machine = tostring(vmid[(-1)]), machineType = tostring(vmid[(-3)]), configuration,
+          setting = tostring(resources.resourceId), settingStatus, reason = tostring(reasons.phrase),
+          assignmentType, lastChecked, targetResourceId, assignmentName, subscriptionId, resourceGroup, id
+| order by machine asc, configuration asc, setting asc

@@ -1,0 +1,67 @@
+// TITLE       : Age of pending security and critical updates per machine, from the latest Update Manager assessment
+// ID          : PAT-ARG-07
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : Which security and critical updates are still pending on each of our Azure VMs and
+//               Arc-enabled servers, and how many days ago did the vendor release them?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : patchassessmentresources
+// PREREQS     : Windows machines that Azure Update Manager assesses (periodic assessment or an on-demand
+//               check). Reader on the subscriptions in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Latency measured on installed updates alone hides the updates that were never installed. The
+//               scorecard indicator Mitigation latency counts both the days from release to installation and
+//               the age of open findings. NSM ICT Security Principles 2.3.1 asks for centrally managed
+//               practices for security updates, and NIST CSF 2.0 ID.RA-06 asks that risk responses are
+//               planned, prioritised and tracked. This query gives the open side of the measurement, in the
+//               same columns as PAT-ARG-05.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, then export to CSV. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./03-patching-and-vulnerabilities/arg-update-manager-pending-update-age.kql -OutputFolder ./out
+//               To measure both sides, pass this export and the PAT-ARG-05 export together to
+//               Measure-PatchLatency.ps1 -Path <PAT-ARG-05 file>, <PAT-ARG-07 file>.
+// PARAMETERS  : Written inline, because the Resource Graph language reference does not list the let
+//               statement. classification filter: the line marked classifications keeps Security and
+//               Critical updates; delete it to include all classifications.
+// HOW TO READ : One row per pending update per machine. ReleaseDate is when the vendor made the update
+//               available (publishedDateTime). InstallDate is empty, because the update is not installed.
+//               DaysOpen is the number of days since release. Group is the resource group. AssessedAt and
+//               AssessmentAgeDays show how fresh the assessment record is. Findings: rows with a high
+//               DaysOpen, and old updates that are pending on many machines.
+// NEXT STEP   : Rows over your target get an owner and an install date, or a recorded exception with an
+//               interim control and a review date. Measure-PatchLatency.ps1 reports them per group as Open
+//               and OpenOverTarget. Keep the output each month as evidence for the plan tasks
+//               reduce-exposure and measure-response.
+// MAPS TO     : Plan: measure-response, reduce-exposure | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: ID.RA-06, ID.RA-01 | NSM: 2.3.1, 3.1.1
+// LIMITATIONS : Lists only updates that the machine's update source offers and that have a release date.
+//               Learn states that publishedDateTime is currently not available for Linux updates, so they
+//               drop out here; PAT-ARG-01 still counts them. Resource Graph keeps assessment history for 7
+//               days, so machines without a recent assessment are missing: find them with PAT-ARG-02 and
+//               report them as not measured. If the assessment is older than an installation, the same
+//               update can appear here and in PAT-ARG-05; Measure-PatchLatency.ps1 then keeps the installed
+//               row. Older Learn samples use kbId and the property table uses Kbid; the query reads both.
+// SOURCES     :
+//   - https://learn.microsoft.com/azure/update-manager/query-logs (retrieved 2026-12-06) - patchassessmentresults/softwarepatches properties publishedDateTime (not available for Linux), lastModifiedDateTime, classifications, patchName, Kbid; assessment history kept 7 days
+//   - https://learn.microsoft.com/azure/update-manager/sample-query-logs (retrieved 2026-12-06) - sample using prop.kbId and split(id) for machine and resource group
+//   - https://learn.microsoft.com/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - supported tables and operators
+//   - https://learn.microsoft.com/sql/sql-server/azure-arc/troubleshoot-extension?view=sql-server-ver17#identify-extensions-missing-updates (retrieved 2026-12-07) - Resource Graph sample that uses datetime_diff() and now()
+// VALIDATION  : schema-checked 2026-12-07
+
+patchassessmentresources
+| where type has "softwarepatches"
+| extend prop = parse_json(properties)
+| extend ReleaseDate = todatetime(prop.publishedDateTime),
+         AssessedAt = todatetime(prop.lastModifiedDateTime),
+         Classification = tostring(prop.classifications)
+| where Classification has "Security" or Classification has "Critical"    // classifications: delete to keep all
+| where isnotnull(ReleaseDate)
+| extend Machine = tostring(split(id, "/")[8]),
+         Group = tostring(split(id, "/")[4]),
+         Update = tostring(prop.patchName),
+         KbId = tostring(coalesce(prop.kbId, prop.Kbid)),
+         InstallDate = ""
+| extend DaysOpen = datetime_diff('day', now(), ReleaseDate),
+         AssessmentAgeDays = datetime_diff('day', now(), AssessedAt)
+| project Machine, Group, Update, KbId, Classification, ReleaseDate, InstallDate, DaysOpen, AssessedAt,
+          AssessmentAgeDays, id
+| order by DaysOpen desc

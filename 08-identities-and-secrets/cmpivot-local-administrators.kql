@@ -1,0 +1,49 @@
+// TITLE       : Members of the local Administrators group on online Configuration Manager clients
+// ID          : IDN-CMP-01
+// CATEGORY    : 08-identities-and-secrets
+// QUESTION    : Who is a member of the local Administrators group on each online client right now?
+// DATA SOURCE : Configuration Manager CMPivot
+// TABLES      : Administrators
+// PREREQS     : Configuration Manager clients on a current version. Windows PowerShell 5.0 or later on the
+//               clients, which the Administrators entity requires. The Run CMPivot permission on the
+//               collection and Read on Inventory Reports; before version 2107 also Read on SMS Scripts and
+//               the default scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Every member of the local Administrators group has full control of the device, including the
+//               credentials of others who log on to it. Membership granted for one task and never removed
+//               builds up over time. NSM ICT Security Principles 2.6.4 and 2.6.5 ask to minimise privileges for
+//               users and for management accounts. CMPivot reads the current membership from the clients
+//               themselves, so the result does not depend on the last inventory cycle.
+// HOW TO RUN  : Configuration Manager console > Assets and Compliance > Device Collections. Select a small
+//               pilot collection first and start CMPivot. Copy the query without the header with
+//               .\tools\Get-QueryText.ps1 -Path .\08-identities-and-secrets\cmpivot-local-administrators.kql | Set-Clipboard
+//               and paste it into the query window. Move to larger collections when the pilot works.
+// PARAMETERS  : None.
+// HOW TO READ : One row per member per client that answered. Microsoft documents the entity (members of the
+//               local administrators group) but not its column list, so the query returns all columns instead
+//               of naming them. Look for personal accounts, accounts from other domains, and groups that your
+//               standard does not include. Right-click a column in the results pane to group by it and see how
+//               many devices each member is on. Clients in the collection that are missing from the result did
+//               not answer: see the query summary for offline and failed clients.
+// NEXT STEP   : Compare the members with the approved list for each type of device. Remove members that have
+//               no owner or reason, and grant administrator rights through centrally managed groups instead of
+//               single accounts. Compare with IDN-MDE-01 to see which members actually log on with these
+//               rights. Record the approved members for "Map privileged identities, service accounts and AI
+//               agents".
+// MAPS TO     : Plan: map-identities, review-boundaries | Scorecard: Privileged access |
+//               NIST CSF 2.0: PR.AA-05 | NSM: 2.6.4, 2.6.5
+// LIMITATIONS : CMPivot runs live against clients that are online in the chosen collection; offline clients are
+//               not in the result. CMPivot returns data only for clients of the current site unless it runs
+//               from the central administration site. Clients without PowerShell 5.0 fail the query. Members
+//               that are groups have to be looked up in Active Directory or Microsoft Entra ID to see who is
+//               in them. Because the columns are not documented, their names can change between versions.
+//               CMPivot limits the size of the result per device and in total. For servers without the
+//               Configuration Manager client, use Get-LocalAdministratorMember.ps1.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-overview (retrieved 2026-12-07) - Administrators entity, operators and limits
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot (retrieved 2026-12-07) - prerequisites (PowerShell 5.0 for Administrators), permissions by version and results pane; current site unless central administration site
+// VALIDATION  : schema-checked 2026-12-07
+
+Administrators
+| order by Device asc

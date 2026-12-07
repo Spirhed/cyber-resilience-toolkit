@@ -1,0 +1,98 @@
+// TITLE       : API Management instances: tier, platform version, exposure and old TLS or cipher settings
+// ID          : CLD-ARG-06
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which API Management gateways do we run, are they reachable from the internet, do they run on
+//               the retired stv1 platform, and do they still accept TLS 1.0, TLS 1.1 or 3DES?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : An API Management instance is the gateway in front of the APIs it publishes, so its settings
+//               and policies decide who can call them and how. Public network access is enabled by default.
+//               The protocol and cipher settings decide whether clients and backends can still use TLS 1.0,
+//               TLS 1.1 or the 3DES cipher; for instances created on or before 1 April 2018 they are enabled
+//               unless someone turned them off. The API Management breaking-change notice asks customers to
+//               complete the move to TLS 1.2 or later by 31 August 2025. The built-in Azure Policy definition
+//               for the platform version says that the stv1 compute platform would be retired on 31 August
+//               2024 and that instances should move to stv2 for continued support. NIST CSF 2.0 ID.AM-02 asks
+//               for an inventory of services, NSM ICT Security Principles 2.2 for a secure ICT architecture and
+//               2.7.2 for encryption with recommended algorithms.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-api-management-inventory.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters.
+// HOW TO READ : One row per API Management instance, most findings first. Exposure is derived from two
+//               settings: Private endpoint only when PublicNetworkAccess is Disabled, Internal network only
+//               when VirtualNetworkType is Internal (an intranet-facing endpoint only), otherwise
+//               Internet-facing (VirtualNetworkType None or External). The five protocol and cipher columns
+//               show the raw setting; True means enabled. Findings is a list separated by semicolons:
+//               STV1_PLATFORM - PlatformVersion is stv1. Other values (stv2, stv2.1, mtv1 for the multi-tenant
+//               platform, undetermined) are not findings.
+//               OLD_TLS_ENABLED - TLS 1.0 or 1.1 is enabled for clients or backends.
+//               TRIPLE_DES_ENABLED - the TLS_RSA_WITH_3DES_EDE_CBC_SHA cipher is enabled.
+//               TLS_SETTINGS_NOT_RETURNED - none of the five settings is in the resource record. Check the
+//               Protocols + ciphers page of the instance in the portal.
+// NEXT STEP   : Give every instance an owner and record which APIs and AI endpoints it publishes; that list
+//               is the API part of "Map AI services, MCP servers, APIs and integrations". Turn off TLS 1.0,
+//               TLS 1.1 and 3DES after checking that no client or backend needs them. Migrate stv1 instances.
+//               For internal-only APIs, close the public endpoint. Then check where the instance keeps its
+//               secrets with Get-ApimNamedValueAudit.ps1 (CLD-PS-02). Keep the CSV as evidence for "Map AI
+//               services, MCP servers, APIs and integrations" and "Begin a cryptographic inventory".
+// MAPS TO     : Plan: map-ai, map-exposure, inventory-cryptography | Scorecard: Agent accountability,
+//               Cryptographic visibility | NIST CSF 2.0: ID.AM-02, PR.DS-02, PR.PS-02 | NSM: 1.2.4, 2.2,
+//               2.7.2
+// LIMITATIONS : Shows the instance configuration only. It does not show the APIs, products, subscriptions,
+//               policies, backends or named values, so it cannot tell how callers authenticate; read that in
+//               the instance or with CLD-PS-02. Host names and certificates are not shown. PlatformVersion is
+//               a read-only value that the ARM template reference does not list; its name and values come
+//               from the Azure SDK reference. Shows only subscriptions the signed-in account can read. Values
+//               may lag a recent change.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.apimanagement/service (retrieved 2026-12-06) - sku.name, sku.capacity, identity.type, virtualNetworkType (None is the default), publicNetworkAccess (default Enabled), developerPortalStatus, customProperties keys
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.apimanagement/2022-08-01/service (retrieved 2026-12-06) - protocol and cipher settings default to True for instances created on or before 1 April 2018
+//   - https://learn.microsoft.com/en-us/azure/api-management/api-management-howto-manage-protocols-ciphers (retrieved 2026-12-06) - TLS 1.2 enabled by default on client and backend sides
+//   - https://learn.microsoft.com/en-us/azure/api-management/breaking-changes/tls-versions-retirement-oct-2025 (retrieved 2026-12-06) - TLS 1.2 or later required for connections to Azure services from 31 August 2025
+//   - https://learn.microsoft.com/dotnet/api/microsoft.azure.management.apimanagement.models.apimanagementserviceupdateparameters.platformversion?view=azure-dotnet-legacy (retrieved 2026-12-07) - property name properties.platformVersion, read-only
+//   - https://learn.microsoft.com/javascript/api/@azure/arm-apimanagement/platformversion (retrieved 2026-12-07) - values undetermined, stv1, stv2, mtv1, stv2.1
+//   - https://learn.microsoft.com/azure/api-management/policy-reference (retrieved 2026-12-07) - built-in policy: stv1 retired effective 31 August 2024, migrate to stv2
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - bracket syntax for property names that contain a dot
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.apimanagement/service'
+| extend Sku = tostring(sku.name),
+         Capacity = tostring(sku.capacity),
+         PlatformVersion = tostring(properties.platformVersion),
+         VirtualNetworkType = tostring(properties.virtualNetworkType),
+         PublicNetworkAccess = tostring(properties.publicNetworkAccess),
+         DeveloperPortal = tostring(properties.developerPortalStatus),
+         Identity = tostring(identity.type),
+         ClientTls10 = tostring(properties.customProperties.['Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Tls10']),
+         ClientTls11 = tostring(properties.customProperties.['Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Tls11']),
+         BackendTls10 = tostring(properties.customProperties.['Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Backend.Protocols.Tls10']),
+         BackendTls11 = tostring(properties.customProperties.['Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Backend.Protocols.Tls11']),
+         TripleDes = tostring(properties.customProperties.['Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Ciphers.TripleDes168'])
+| extend Exposure = case(PublicNetworkAccess =~ 'Disabled', 'Private endpoint only',
+                         VirtualNetworkType =~ 'Internal', 'Internal network only',
+                         'Internet-facing')
+// Each check is 1 when it is a finding.
+| extend Stv1 = iff(PlatformVersion =~ 'stv1', 1, 0)
+| extend OldTls = iff(ClientTls10 =~ 'true' or ClientTls11 =~ 'true'
+                      or BackendTls10 =~ 'true' or BackendTls11 =~ 'true', 1, 0)
+| extend Des = iff(TripleDes =~ 'true', 1, 0)
+| extend TlsUnknown = iff(isempty(ClientTls10) and isempty(ClientTls11) and isempty(BackendTls10)
+                          and isempty(BackendTls11) and isempty(TripleDes), 1, 0)
+| extend FindingCount = Stv1 + OldTls + Des + TlsUnknown
+| extend Findings = strcat(
+    iff(Stv1 == 1, 'STV1_PLATFORM;', ''),
+    iff(OldTls == 1, 'OLD_TLS_ENABLED;', ''),
+    iff(Des == 1, 'TRIPLE_DES_ENABLED;', ''),
+    iff(TlsUnknown == 1, 'TLS_SETTINGS_NOT_RETURNED;', ''))
+| project Instance = name, ResourceGroup = resourceGroup, SubscriptionId = subscriptionId,
+          Location = location, Sku, Capacity, PlatformVersion, Exposure, VirtualNetworkType,
+          PublicNetworkAccess, DeveloperPortal, Identity, ClientTls10, ClientTls11, BackendTls10,
+          BackendTls11, TripleDes, FindingCount, Findings, id
+| order by FindingCount desc, id asc

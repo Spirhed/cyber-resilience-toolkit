@@ -1,0 +1,68 @@
+// TITLE       : Schannel registry settings for TLS 1.0 or another protocol version, on online Configuration Manager clients
+// ID          : TLS-CMP-02
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : Which online Windows devices have Schannel registry values for TLS 1.0 (or another protocol
+//               version), and do the values disable or allow it for the client and the server role?
+// DATA SOURCE : Configuration Manager CMPivot
+// TABLES      : Registry
+// PREREQS     : Configuration Manager current branch 2107 or later with CMPivot, for the Key column that
+//               shows the Client or Server subkey. The Run CMPivot permission on the collection and Read on
+//               Inventory Reports. Windows PowerShell 4 or later on the clients. Clients online at the time
+//               of the query.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Microsoft recommends disabling SSL 2.0 and SSL 3.0 because of serious security
+//               vulnerabilities, and lists TLS 1.0 and 1.1 as deprecated because of the security concerns in
+//               RFC 8996. Windows Schannel takes the protocol versions it may negotiate from registry values
+//               under the Protocols key, set separately for the client and the server role. When no value is
+//               set, the operating system default applies. CMPivot shows across a collection which devices
+//               have an explicit setting and what it is, which is the starting point before old versions are
+//               turned off. NSM measure 2.7.2 asks for recommended algorithms, and 2.3.5 asks you to verify
+//               that active configurations match the approved ones.
+// HOW TO RUN  : Start with a small pilot collection. In the Configuration Manager console, select the device
+//               collection and start CMPivot. Copy the query without the header with
+//               tools/Get-QueryText.ps1 -Path ./06-tls-and-legacy-protocols/cmpivot-schannel-protocol-registry.kql | Set-Clipboard
+//               and paste it into CMPivot. Export the result to CSV from CMPivot.
+// PARAMETERS  : None as let statements; Learn does not list them for CMPivot. The protocol version is part
+//               of the registry path in the query, default 'TLS 1.0'. Run the query again with 'TLS 1.1',
+//               'SSL 3.0' and 'SSL 2.0', and with 'TLS 1.2' to check that it has not been disabled.
+// HOW TO READ : One row per device and registry value under the Client and Server subkeys of the protocol
+//               version. The Key column shows the subkey. Enabled decides: 0 means Schannel does not
+//               negotiate the version, even if an application asks for it, and 1 means it can be used.
+//               DisabledByDefault = 1 means the version is not used unless an application asks for it; it
+//               does not turn the version off. For SSL 2.0, SSL 3.0, TLS 1.0 and TLS 1.1 the target is
+//               Enabled = 0 under both Client and Server. Enabled = 1, or a Client or Server subkey without
+//               an Enabled value, does not meet it. A device that completed the query without rows has no
+//               value for this version, so the default of its Windows build applies;
+//               Get-SchannelConfiguration.ps1 (TLS-PS-02) states that default per build. The status bar and
+//               the Query Summary tab show which devices completed, were offline or failed.
+// NEXT STEP   : Before you set Enabled = 0, find out who still uses the old version: Test-TlsProtocolSupport.ps1
+//               (TLS-PS-01) shows which endpoints accept it, and the owners of old applications and devices
+//               must test. Microsoft warns that fewer enabled versions can break interoperability with remote
+//               peers, and that applications and services may need a restart before a change takes effect.
+//               Roll out through Group Policy or your configuration tool in rings, re-run the query on the
+//               same collection, and keep both exports as evidence for the plan tasks inventory-cryptography
+//               and validate-security.
+// MAPS TO     : Plan: inventory-cryptography, validate-security | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.DS-02, PR.PS-01 | NSM: 2.7.2, 2.3.5
+// LIMITATIONS : CMPivot runs live against the clients that are online in the chosen collection; offline
+//               clients are not in the result. The results pane shows at most 20,000 rows, a query times out
+//               after one hour, and CMPivot returns data only for clients of the current site unless it runs
+//               from the central administration site. One protocol version per run. The settings apply to
+//               Schannel only, not to third-party TLS implementations on the device, and the query does not
+//               show which versions are actually negotiated. Learn does not document the name of the column
+//               that holds the registry data, so the query does not end with project; expand the Registry
+//               entity in the Entities pane to see its properties.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot (retrieved 2026-12-07) - live query on online clients, permissions, 20,000-row results pane, one-hour timeout, current site unless central administration site, entity properties in the Entities pane, status bar, export to CSV; PowerShell 4 or later on clients; Read on SMS Scripts and the default scope not needed from 2107
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-overview (retrieved 2026-12-06) - Registry entity, operator order by
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-changes (retrieved 2026-12-06) - Key column in the Registry entity from version 2107, Registry sample with a wildcard path, Query Summary tab
+//   - https://learn.microsoft.com/en-us/windows-server/security/tls/tls-registry-settings (retrieved 2026-12-06) - Protocols subkeys per version and role, Enabled 1 and 0, interoperability and restart warnings, Schannel only
+//   - https://learn.microsoft.com/en-us/officeonlineserver/enable-tls-1-1-and-tls-1-2-support-in-office-online-server (retrieved 2026-12-06) - meaning of Enabled and DisabledByDefault, disable SSL 2.0 and SSL 3.0, test before disabling TLS 1.0 and TLS 1.1
+//   - https://learn.microsoft.com/en-us/windows-server/get-started/removed-deprecated-features-windows-server (retrieved 2026-12-07) - TLS 1.0 and TLS 1.1 deprecated because of the security concerns in RFC 8996
+// VALIDATION  : schema-checked 2026-12-07
+
+// No final project: Learn does not document the name of the column that holds the registry data, so
+// CMPivot shows all columns of the Registry entity, including Key.
+Registry('hklm:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\*')
+| order by Device asc

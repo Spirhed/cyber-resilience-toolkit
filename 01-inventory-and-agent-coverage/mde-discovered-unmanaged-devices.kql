@@ -1,0 +1,61 @@
+// TITLE       : Devices found by Defender for Endpoint device discovery that are not onboarded
+// ID          : INV-MDE-02
+// CATEGORY    : 01-inventory-and-agent-coverage
+// QUESTION    : Which devices on our networks has Defender seen from the outside, but does not protect?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceInfo
+// PREREQS     : Microsoft Defender for Endpoint Plan 2 with device discovery turned on. A Defender XDR role
+//               that allows advanced hunting. For the runner: Microsoft Graph permission
+//               ThreatHunting.Read.All.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Device discovery uses onboarded devices to find other devices on the same networks. The
+//               devices it finds but that are not onboarded are the plainest answer to the question of
+//               this category: they exist, they talk on the network, and no sensor reports from them.
+//               Devices marked "Can be onboarded" run an operating system the sensor supports, so each one
+//               is a gap that can be closed. NSM 1.2.3 asks the organisation to identify the devices in use;
+//               this list shows devices that may be missing from the registers.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting, paste the query. Or sign in to Microsoft Graph
+//               with ThreatHunting.Read.All and run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./01-inventory-and-agent-coverage/mde-discovered-unmanaged-devices.kql
+//               -OutputFolder ./out
+// PARAMETERS  : lookback - how many days of DeviceInfo records to read (default 30d, the default advanced
+//                          hunting retention).
+// HOW TO READ : One row per discovered device that is not onboarded, using its latest record. Merged
+//               duplicate entries are left out. OnboardingStatus is shown as stored; the device inventory
+//               uses the values Can be onboarded, Unsupported and Insufficient info. DeviceCategory,
+//               DeviceType, Vendor and Model tell what kind of device it is. DiscoverySources shows how it
+//               was found. IsExcluded and ExclusionReason show devices someone has excluded on purpose.
+//               Rows with Can be onboarded and category Endpoint are findings for the endpoint team.
+//               Network devices, printers and IoT devices are findings for the owners of those devices.
+// NEXT STEP   : Sort the list by owner. Endpoints that can be onboarded: onboard them, or record why not,
+//               with a date. Devices that cannot be onboarded: register an owner and add them to the
+//               exposure work in category 02 or the OT work in category 10. Use the counts as input to plan
+//               task reassess-risk.
+// MAPS TO     : Plan: reassess-risk, agree-authority | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-01, DE.CM-09 | NSM: 1.2.3, 3.2.3
+// LIMITATIONS : Discovery only sees networks where onboarded devices are present and can observe traffic or
+//               probe; isolated segments return nothing. A device seen only once may be a visitor or a
+//               short-lived device. The same physical device can appear with more than one DeviceId when
+//               it changes address or name. An empty result can mean that discovery is turned off.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - DeviceInfo columns OnboardingStatus, DeviceCategory, DeviceType, DeviceSubtype, Vendor, Model, DiscoverySources, IsExcluded, ExclusionReason, MergedToDeviceId
+//   - https://learn.microsoft.com/defender-endpoint/device-discovery (retrieved 2026-12-06) - device discovery, licence requirement, query for devices that are not onboarded
+//   - https://learn.microsoft.com/defender-endpoint/assess-devices (retrieved 2026-12-06) - query pattern with arg_max and MergedToDeviceId
+//   - https://learn.microsoft.com/defender-endpoint/device-inventory-field-reference (retrieved 2026-12-06) - onboarding status values Onboarded, Can be onboarded, Unsupported, Insufficient info
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 30d;   // DeviceInfo records to read
+DeviceInfo
+| where Timestamp > ago(lookback)
+| summarize arg_max(Timestamp, DeviceName, OnboardingStatus, DeviceCategory, DeviceType, DeviceSubtype,
+                    OSPlatform, OSVersion, Vendor, Model, DiscoverySources, IsExcluded, ExclusionReason,
+                    MergedToDeviceId)
+    by DeviceId
+| where isempty(MergedToDeviceId)
+| where OnboardingStatus != "Onboarded"
+| extend DaysSinceSeen = datetime_diff('day', now(), Timestamp)
+| project DeviceName, OnboardingStatus, DeviceCategory, DeviceType, DeviceSubtype, OSPlatform, OSVersion,
+          Vendor, Model, DiscoverySources, IsExcluded, ExclusionReason, LastSeen = Timestamp, DaysSinceSeen,
+          DeviceId
+| order by OnboardingStatus asc, DeviceCategory asc, DeviceName asc

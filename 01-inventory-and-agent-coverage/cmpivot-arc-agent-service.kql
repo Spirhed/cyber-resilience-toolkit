@@ -1,0 +1,54 @@
+// TITLE       : Online Configuration Manager clients with and without the Azure Connected Machine agent
+// ID          : INV-CMP-01
+// CATEGORY    : 01-inventory-and-agent-coverage
+// QUESTION    : Which Windows machines that Configuration Manager manages have no Azure Arc agent installed?
+// DATA SOURCE : Configuration Manager CMPivot
+// TABLES      : Device, Service
+// PREREQS     : Configuration Manager current branch with CMPivot. The Run CMPivot permission on the
+//               collection and Read on Inventory Reports; before version 2107 also Read on SMS Scripts and
+//               the default scope. Windows PowerShell 4 or later on the clients. Clients online at the time
+//               of the query.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : For a server outside Azure, the Azure Connected Machine agent is what lets Azure deliver VM
+//               extensions, such as the Azure Monitor Agent and the Defender for Endpoint extension, and
+//               machine configuration (policy). The agent installs a Windows service named himds (Azure
+//               Hybrid Instance Metadata Service), so the service list on each machine shows directly
+//               whether the agent is there. The check runs on the machines themselves and does not depend
+//               on Azure permissions. NSM 3.2.3 asks the organisation to decide which parts of the ICT
+//               system to monitor; this shows where the Arc part of that decision has not reached.
+// HOW TO RUN  : Start with a small pilot collection. In the Configuration Manager console, select the device
+//               collection and start CMPivot. Copy the query without the header with
+//               tools/Get-QueryText.ps1 -Path ./01-inventory-and-agent-coverage/cmpivot-arc-agent-service.kql | Set-Clipboard
+//               and paste it into CMPivot. Export the result to CSV from CMPivot. Move to larger server
+//               collections when the pilot result looks right.
+// PARAMETERS  : None. CMPivot has no let statements; the service name himds is written in the query.
+// HOW TO READ : One row per online device. ArcAgentService is Installed when a service named himds exists on
+//               the device, and Missing when it does not. Missing on a server that should be Arc-enabled is
+//               a finding. Installed on a server that is absent from INV-ARG-01 is also a finding: the agent
+//               was installed but never connected, or its Azure resource was deleted; run azcmagent show
+//               on the server to see its state.
+// NEXT STEP   : Give the Missing list to the platform owner with a date for onboarding to Arc, or a recorded
+//               reason why the server stays outside. Compare the Installed list with INV-ARG-01 and INV-ARG-02.
+//               Re-run on the same collection after the rollout and keep both exports as evidence for plan
+//               tasks reassess-risk and modernise-operations.
+// MAPS TO     : Plan: reassess-risk, modernise-operations | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-02, DE.CM-09 | NSM: 1.2.4, 3.2.3
+// LIMITATIONS : CMPivot runs live against the clients that are online in the chosen collection. Offline
+//               clients return nothing and are not listed; the CMPivot status bar shows how many devices did
+//               not respond. The query shows only whether the service is installed, not whether it runs or
+//               is connected to Azure. Windows only. CMPivot returns at most 20,000 rows and stops after one
+//               hour, and queries the current site unless it is started from a central administration site.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot (retrieved 2026-12-06) - online clients only, permissions, row and time limits, Service entity with the Name column
+//   - https://learn.microsoft.com/intune/configmgr/core/servers/manage/cmpivot#prerequisites (retrieved 2026-12-07) - permissions by version (Read on SMS Scripts and the default scope not needed from 2107), PowerShell 4 or later on clients, current site unless central administration site
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-overview (retrieved 2026-12-06) - entities Device and Service; operators join, project, order by; functions iif and isnull
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-sample-scripts (retrieved 2026-12-06) - Device with join kind=leftouter and iif(isnull(...)) pattern; project with renamed columns
+//   - https://learn.microsoft.com/azure/azure-arc/servers/agent-overview#agent-resources (retrieved 2026-12-06) - Windows service himds created by the Connected Machine agent
+//   - https://learn.microsoft.com/azure/azure-monitor/agents/azure-monitor-agent-troubleshoot-windows-arc (retrieved 2026-12-07) - azcmagent show reports the state of the himds service
+// VALIDATION  : schema-checked 2026-12-07
+
+Device
+| join kind=leftouter ( Service | where Name == 'himds' | project Device, ArcService = Name )
+| project Device, ArcAgentService = iif( isnull(ArcService), 'Missing', 'Installed' )
+| order by ArcAgentService desc

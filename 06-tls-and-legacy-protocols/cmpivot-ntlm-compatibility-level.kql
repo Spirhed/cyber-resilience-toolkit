@@ -1,0 +1,72 @@
+// TITLE       : LAN Manager authentication level (LmCompatibilityLevel) on online Configuration Manager clients
+// ID          : TLS-CMP-03
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : Which online Windows devices still send LM or NTLMv1 responses, and which domain controllers
+//               still accept LM and NTLM, according to the LAN Manager authentication level?
+// DATA SOURCE : Configuration Manager CMPivot
+// TABLES      : Registry
+// PREREQS     : Configuration Manager current branch with CMPivot. The Run CMPivot permission on the
+//               collection and Read on Inventory Reports; before version 2107 also Read on SMS Scripts and
+//               the default scope. Windows PowerShell 4 or later on the clients. Clients online at the time
+//               of the query.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : The LAN Manager authentication level decides which challenge/response protocol a computer
+//               uses for network logons, and which ones a domain controller accepts. Microsoft has deprecated
+//               all versions of NTLM and removed NTLMv1 starting in Windows 11 version 24H2 and Windows
+//               Server 2025. At the default level 3 a domain controller still accepts LM and NTLM; only level
+//               5 makes it refuse both. Microsoft's guidance for domain controllers is to audit NTLMv1 use and
+//               then set level 5, and the Azure machine configuration baseline for Windows servers expects 5.
+//               NSM measures 2.3.4 and 2.3.5 ask for standard security configurations and for checking that
+//               active configurations match them.
+// HOW TO RUN  : Start with a small pilot collection. In the Configuration Manager console, select the device
+//               collection and start CMPivot. Copy the query without the header with
+//               tools/Get-QueryText.ps1 -Path ./06-tls-and-legacy-protocols/cmpivot-ntlm-compatibility-level.kql | Set-Clipboard
+//               and paste it into CMPivot. Export the result to CSV from CMPivot. Run it once on a collection
+//               of domain controllers to see them separately.
+// PARAMETERS  : None. Learn does not list let statements for CMPivot, so the registry path and the value
+//               name are written in the query.
+// HOW TO READ : One row per online device that has the value. 0 (Send LM and NTLM responses), 1 (Send LM and
+//               NTLM, use NTLMv2 session security if negotiated) and 2 (Send NTLM response only) are
+//               findings: the device does not use NTLMv2 authentication as a client. 3 (Send NTLMv2 response
+//               only) is the default; a domain controller at 3 still accepts LM and NTLM. 4 makes domain
+//               controllers refuse LM, and 5 makes them refuse LM and NTLM and accept only NTLMv2. On domain
+//               controllers and servers that follow the Azure baseline, anything below 5 is a gap to close
+//               after the audit in TLS-LAW-01. A device that completed the query without a row has no value
+//               set, so the default 3 applies. The status bar and the Query Summary tab show which devices
+//               completed, were offline or failed.
+// NEXT STEP   : Check with TLS-LAW-01 that nothing still depends on LM or NTLMv1, then raise devices at 0 to 2
+//               to at least 3 through Group Policy (Network security: LAN Manager authentication level) or,
+//               for Intune-managed clients, the Policy CSP setting NetworkSecurity_LANManagerAuthenticationLevel.
+//               For domain controllers, run TLS-LAW-01 for a full audit period first; when no NTLMv1 logons
+//               remain, set level 5. Re-run this query on the same collection and keep both exports as
+//               evidence for the plan tasks review-boundaries and inventory-cryptography.
+// MAPS TO     : Plan: review-boundaries, inventory-cryptography | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.AA-01, PR.PS-01 | NSM: 2.3.4, 2.3.5
+// LIMITATIONS : CMPivot runs live against the clients that are online in the chosen collection; offline
+//               clients are not in the result. The results pane shows at most 20,000 rows, a query times out
+//               after one hour, and CMPivot returns data only for clients of the current site unless it runs
+//               from the central administration site. The level shows what a device allows, not what it uses:
+//               TLS-LAW-01 and TLS-MDE-04 show actual NTLM use. Microsoft's documentation spells the value
+//               both LmCompatibilityLevel and LMCompatibilityLevel, and Learn's examples for == differ on case
+//               between pages, so the filter uses contains, which Learn documents as case-insensitive. Learn
+//               does not document the name of the column that holds the registry data, so the query does not
+//               end with project; expand the Registry entity in the Entities pane to see its properties.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot (retrieved 2026-12-07) - live query on online clients, permissions, 20,000-row results pane, one-hour timeout, current site unless central administration site, entity properties in the Entities pane, status bar, export to CSV; PowerShell 4 or later on clients; Read on SMS Scripts and the default scope not needed from 2107
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-overview (retrieved 2026-12-06) - Registry entity, operators where and order by, scalar operators contains and ==
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-changes (retrieved 2026-12-06) - contains is case-insensitive, == examples that differ from the overview page, Query Summary tab
+//   - https://learn.microsoft.com/en-us/intune/configmgr/sum/deploy-use/integrate-windows-update-client-policies (retrieved 2026-12-06) - Microsoft's Registry query pattern that filters on the property column
+//   - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-localpoliciessecurityoptions (retrieved 2026-12-06) - NetworkSecurity_LANManagerAuthenticationLevel: values 0 to 5, default 3, what clients send and domain controllers accept at each level, Group Policy name
+//   - https://learn.microsoft.com/en-us/troubleshoot/windows-client/windows-security/enable-ntlm-2-authentication (retrieved 2026-12-06) - LMCompatibilityLevel levels 0 to 5
+//   - https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/audit-domain-controller-ntlmv1 (retrieved 2026-12-06) - audit NTLMv1 on domain controllers, then LMCompatibilityLevel 5 under HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa
+//   - https://learn.microsoft.com/en-us/azure/governance/policy/samples/guest-configuration-baseline-windows (retrieved 2026-12-06) - expected value 5 for SYSTEM\CurrentControlSet\Control\Lsa\LmCompatibilityLevel on domain controllers, member and workgroup servers
+//   - https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features (retrieved 2026-12-07) - all NTLM versions deprecated, NTLMv1 removed starting in Windows 11 version 24H2 and Windows Server 2025
+// VALIDATION  : schema-checked 2026-12-07
+
+// contains instead of ==: Learn documents contains as case-insensitive, and the value name is spelled with
+// different case in Microsoft's documentation.
+// No final project: Learn does not document the name of the column that holds the registry data.
+Registry('hklm:\SYSTEM\CurrentControlSet\Control\Lsa')
+| where property contains 'LmCompatibilityLevel'
+| order by Device asc

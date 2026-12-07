@@ -1,0 +1,70 @@
+// TITLE       : Days from vendor release to installation for security and critical updates installed by Update Manager
+// ID          : PAT-ARG-05
+// CATEGORY    : 03-patching-and-vulnerabilities
+// QUESTION    : How many days passed between the vendor's release of an update and its installation on each
+//               of our Azure VMs and Arc-enabled servers in the last 30 days?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : patchinstallationresources
+// PREREQS     : Windows machines that Azure Update Manager installs updates on. Reader on the subscriptions
+//               in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Mitigation latency is the time a known weakness stays open after a fix exists. NSM ICT
+//               Security Principles 2.3.1 asks for centrally managed practices for security updates, and
+//               NIST CSF 2.0 ID.RA-06 asks that risk responses are planned and tracked. You can only set and
+//               keep a target for patch tempo if you measure it. This query gives the raw measurements; the
+//               script Measure-PatchLatency.ps1 turns them into median and 90th percentile per group.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, then export to CSV. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./03-patching-and-vulnerabilities/arg-update-manager-update-latency.kql -OutputFolder ./out
+//               and pass the CSV to Measure-PatchLatency.ps1 -Path <file>, together with the PAT-ARG-07 export
+//               for the updates that are still open. The column names match the script's defaults.
+// PARAMETERS  : Written inline, because the Resource Graph language reference does not list the let
+//               statement. lookback: 30d (Resource Graph keeps 30 days of installation results).
+//               classification filter: the line marked classifications keeps Security and Critical
+//               updates; delete it to measure all classifications.
+// HOW TO READ : One row per installed update per machine. ReleaseDate is when the vendor made the update
+//               available (publishedDateTime). InstallDate is when Update Manager last updated the
+//               installation record for that update (lastModifiedDateTime). DaysToInstall is the difference
+//               in whole days. Group is the resource group. Large DaysToInstall values show where the
+//               process is slow. Rows for the same update across many machines show the spread inside one
+//               release.
+// NEXT STEP   : Run Measure-PatchLatency.ps1 on the export and compare the median and 90th percentile per
+//               group with your target (for example days for critical updates on internet-facing servers).
+//               Groups over target get an owner and a change to the process: shorter approval, earlier
+//               schedule or more frequent windows. Keep the result for each month: it is the Mitigation
+//               latency indicator on the scorecard and evidence for the plan task measure-response.
+// MAPS TO     : Plan: measure-response | Scorecard: Mitigation latency | NIST CSF 2.0: PR.PS-02, ID.RA-06 |
+//               NSM: 2.3.1
+// LIMITATIONS : Measures only updates that Update Manager installed and that report a release date. Learn
+//               states that the release date is currently not available for Linux updates, so they drop out.
+//               Updates installed by other tools, and
+//               updates that are still missing, are not in this result: the open ones come from PAT-ARG-07
+//               (per update) and PAT-ARG-01 (counts), and without them the latency looks better than it is. Learn does not define
+//               lastModifiedDateTime further than the time the record was last updated; treat InstallDate
+//               as the time the installation result was recorded. The update takes full effect only after a
+//               required restart (see PAT-ARG-04). Older Learn samples use kbId and the property table uses
+//               Kbid; the query reads both.
+// SOURCES     :
+//   - https://learn.microsoft.com/azure/update-manager/query-logs (retrieved 2026-12-06) - patchinstallationresults/softwarepatches properties installationState, publishedDateTime, lastModifiedDateTime, classifications, patchName, Kbid
+//   - https://learn.microsoft.com/azure/update-manager/sample-query-logs (retrieved 2026-12-06) - sample using prop.kbId and split(id) for machine and resource group
+//   - https://learn.microsoft.com/azure/virtual-machines/resource-graph-samples (retrieved 2026-12-06) - softwarepatches samples with installationState and classifications
+//   - https://learn.microsoft.com/sql/sql-server/azure-arc/troubleshoot-extension?view=sql-server-ver17#identify-extensions-missing-updates (retrieved 2026-12-07) - Resource Graph sample that uses datetime_diff() and now()
+// VALIDATION  : schema-checked 2026-12-07
+
+patchinstallationresources
+| where type has "softwarepatches"
+| extend prop = parse_json(properties)
+| where tostring(prop.installationState) =~ "Installed"
+| extend ReleaseDate = todatetime(prop.publishedDateTime),
+         InstallDate = todatetime(prop.lastModifiedDateTime),
+         Classification = tostring(prop.classifications)
+| where InstallDate > ago(30d)    // lookback: Resource Graph keeps 30 days of installation results
+| where Classification has "Security" or Classification has "Critical"    // classifications: delete to keep all
+| where isnotnull(ReleaseDate)
+| extend Machine = tostring(split(id, "/")[8]),
+         Group = tostring(split(id, "/")[4]),
+         Update = tostring(prop.patchName),
+         KbId = tostring(coalesce(prop.kbId, prop.Kbid))
+| extend DaysToInstall = datetime_diff('day', InstallDate, ReleaseDate)
+| project Machine, Group, Update, KbId, Classification, ReleaseDate, InstallDate, DaysToInstall, id
+| order by DaysToInstall desc

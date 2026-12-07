@@ -1,0 +1,85 @@
+// TITLE       : Unsigned and cleartext LDAP binds on domain controllers, with the clients that make them
+// ID          : TLS-LAW-02
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : Which domain controllers accept LDAP binds without signing or over clear text, and which clients and identities make those binds?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : Event
+// PREREQS     : Domain controllers with the Azure Monitor Agent and a data collection rule that sends events
+//               2887 and 2889 from the Directory Service log to the Event table, for example with the XPath
+//               query Directory Service!*[System[(EventID=2887 or EventID=2889)]] (test it with Get-WinEvent
+//               -FilterXPath first). Event 2887 is logged once every 24 hours when such binds occur, with
+//               no extra setting. Event 2889 (one per client bind) needs the "16 LDAP Interface Events"
+//               diagnostic setting at 2 (Basic) under
+//               HKLM\SYSTEM\CurrentControlSet\Services\NTDS\Diagnostics; set it back when the audit ends.
+//               Read access to the workspace.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Unsigned LDAP traffic is open to replay and man-in-the-middle attacks, and a simple bind
+//               without SSL/TLS runs over a clear text connection. Microsoft recommends configuring domain
+//               controllers to reject such binds, and Windows Server 2025 requires LDAP signing by default
+//               when no policy is set. Microsoft's migration path is to watch events 2887 and 2889, fix the
+//               clients, then require signing. NSM measure 2.7.4 asks for encryption where trust in the
+//               channel is low, and 2.3.3 asks you to deactivate what you do not need.
+// HOW TO RUN  : Azure portal > Log Analytics workspace > Logs (or Microsoft Sentinel > Logs). Paste the query
+//               below the header, or run
+//               tools/Invoke-LawQuery.ps1 -Path ./06-tls-and-legacy-protocols/law-ldap-unsigned-binds.kql
+//               -WorkspaceId <workspace GUID>
+// PARAMETERS  : lookback - how far back to look. Default 14 days.
+// HOW TO READ : One row per domain controller and client. SimpleBindsWithoutTls and SaslBindsWithoutSigning
+//               come from the latest 2887 summary of each domain controller (binds in the 24 hours before
+//               SummaryTime). ClientIP, ClientIdentity, BindType and Binds come from 2889 events. A domain
+//               controller row with counts but no client is a finding without detail: turn on the 2889
+//               logging to see the clients. Every client row is a finding. Handle "Simple bind without
+//               signing" first: Microsoft's event text describes these as simple binds over a clear text
+//               (non-SSL/TLS) connection.
+// NEXT STEP   : Give each client an owner. Configure the client to request signing, or to use LDAPS or
+//               StartTLS for simple binds. When the counts reach zero, set the domain controller policy
+//               "Domain controller: LDAP server signing requirements" to require signing, then switch the
+//               2889 logging off again. Keep the before and after results as evidence for the plan tasks
+//               "Begin a cryptographic inventory and PQC risk assessment" and "Review segmentation,
+//               administrative access and lateral movement risk".
+// MAPS TO     : Plan: inventory-cryptography, review-boundaries | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.DS-02, PR.AA-01 | NSM: 2.3.3, 2.7.4
+// LIMITATIONS : The query reads the counts, client address, identity and binding type from the event text
+//               (RenderedDescription) using the English wording that Learn shows. Domain controllers with
+//               another display language, or rows where RenderedDescription is empty, give empty values; look
+//               at EventData for those. Only domain controllers whose events reach the workspace are covered.
+//               Event 2888 (binds rejected) is not included: it shows clients that already fail.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/event (retrieved 2026-12-06) - table schema: Computer, EventLog, EventID, RenderedDescription, EventData, TimeGenerated
+//   - https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/enable-ldap-signing-in-windows-server (retrieved 2026-12-06) - events 2886 to 2889, Directory Service log, event text, binding types, replay and man-in-the-middle risk
+//   - https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/ldap-signing (retrieved 2026-12-06) - Windows Server 2025 default, migration path through events 2887 and 2889
+//   - https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/configure-ad-and-lds-event-logging (retrieved 2026-12-06) - NTDS Diagnostics registry key and 16 LDAP Interface Events
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/vm/data-collection-windows-events (retrieved 2026-12-06) - data collection rule XPath format LogName!XPathQuery, Get-WinEvent -FilterXPath test
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;   // how far back to look
+let ldapEvents =
+    Event
+    | where TimeGenerated > ago(lookback)
+    | where EventLog == "Directory Service" and EventID in (2887, 2889);
+let dcSummary =
+    ldapEvents
+    | where EventID == 2887
+    | extend SimpleBindsWithoutTls = toint(extract(@"Number of simple binds performed without SSL/TLS:\s*(\d+)", 1, RenderedDescription)),
+             SaslBindsWithoutSigning = toint(extract(@"Number of Negotiate/Kerberos/NTLM/Digest binds performed without signing:\s*(\d+)", 1, RenderedDescription))
+    | summarize arg_max(TimeGenerated, SimpleBindsWithoutTls, SaslBindsWithoutSigning) by Computer
+    | project Computer, SummaryTime = TimeGenerated, SimpleBindsWithoutTls, SaslBindsWithoutSigning;
+let clientDetail =
+    ldapEvents
+    | where EventID == 2889
+    | extend ClientAddress = extract(@"Client IP address:\s*(\S+)", 1, RenderedDescription)
+    | extend ClientIP = extract(@"^(.*):\d+$", 1, ClientAddress)
+    | extend ClientIdentity = extract(@"Identity the client attempted to authenticate as:\s*([^\r\n]+)", 1, RenderedDescription)
+    | extend BindingType = extract(@"Binding Type:\s*(\d)", 1, RenderedDescription)
+    | extend BindType = case(BindingType == "0", "SASL bind without signing",
+                             BindingType == "1", "Simple bind without signing",
+                             "Unknown")
+    | summarize Binds = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated)
+                by Computer, ClientIP, ClientIdentity, BindType;
+dcSummary
+| join kind=fullouter clientDetail on Computer
+| extend Computer = coalesce(Computer, Computer1)
+| project Computer, SimpleBindsWithoutTls, SaslBindsWithoutSigning, SummaryTime, ClientIP, ClientIdentity,
+          BindType, Binds, FirstSeen, LastSeen
+| order by Binds desc, Computer asc

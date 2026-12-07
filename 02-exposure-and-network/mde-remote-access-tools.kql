@@ -1,0 +1,74 @@
+// TITLE       : Remote access and tunnelling software installed on onboarded devices, per product
+// ID          : EXP-MDE-04
+// CATEGORY    : 02-exposure-and-network
+// QUESTION    : Which remote access, remote management and tunnelling tools are installed on our devices,
+//               and on how many devices each?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmSoftwareInventory
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability
+//               Management software inventory. A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Remote access tools and tunnels give a way in that does not pass through the VPN or the
+//               perimeter firewall. CISA advisory AA23-025A describes how attackers use legitimate remote
+//               monitoring and management software such as ScreenConnect and AnyDesk, and AA23-320A
+//               (Scattered Spider, last revised July 2025) lists tools including TeamViewer, Splashtop,
+//               Pulseway, Ngrok and Tailscale. CISA recommends auditing remote access tools, allowlisting
+//               approved programs and allowing remote access only through approved solutions such as VPN
+//               or VDI. This query is the audit.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./02-exposure-and-network/mde-remote-access-tools.kql
+// PARAMETERS  : toolPattern  - regular expression that selects candidate software by vendor and name.
+//                              The case() list in the query turns a match into a product name. Add the
+//                              tools your organisation approves or bans to both, and keep them in step.
+// HOW TO READ : One row per product and software name, as Defender Vulnerability Management names it.
+//               Devices is the number of devices with the software installed; DeviceNames shows up to 100
+//               of them. NamedIn says which CISA advisory names the tool. Findings: a product that is not on
+//               your list of approved remote access tools, more than one product doing the same job, and
+//               any remote access tool on a server or a domain controller.
+// NEXT STEP   : Decide which remote access tool is approved, who owns it and how access to it is
+//               controlled (named accounts, MFA, access only through the approved path). Remove the rest,
+//               and block them with application control (for example App Control for Business or
+//               AppLocker) and at the perimeter. Keep the result as evidence for reduce-exposure and re-run
+//               it each month (validate-security).
+// MAPS TO     : Plan: reduce-exposure, map-exposure | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-02, PR.PS-05 | NSM: 1.2.4, 2.3.3
+// LIMITATIONS : The table has no timestamp column. It is an inventory, so there is no time filter and no
+//               history. It exists only in Defender XDR advanced hunting and returns no rows in Microsoft
+//               Sentinel. Only installed software that the inventory recognises is listed: portable
+//               executables that run without installation are not, and CISA AA23-025A warns that they are
+//               used for exactly this reason. Look for them in process events. The list is a starting point
+//               taken from two CISA advisories. Level.io from AA23-320A is left out because its name is too
+//               generic to match safely, and the pattern teleport can match unrelated software. Devices
+//               that are not onboarded are not covered.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsoftwareinventory-table (retrieved 2026-12-06) - table schema, SoftwareVendor, SoftwareName, SoftwareVersion, OSPlatform, DeviceId, DeviceName
+//   - https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-025a (retrieved 2026-12-07) - malicious use of RMM software, ScreenConnect and AnyDesk named, portable executables, audit and allowlisting recommendations
+//   - https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-320a (retrieved 2026-12-07) - Scattered Spider, Table 1 tools and the July 2025 update adding AnyDesk and Teleport.sh, remote access only through approved solutions
+// VALIDATION  : schema-checked 2026-12-07
+
+let toolPattern = @"(?i)anydesk|teamviewer|screen[ _.-]?connect|connectwise[ _.-]?control|splashtop|pulseway|tailscale|ngrok|fleet[ _.-]?deck|tactical[ _.-]?rmm|teleport";    // candidate software
+DeviceTvmSoftwareInventory
+| extend Haystack = strcat(SoftwareVendor, " ", SoftwareName)
+| where Haystack matches regex toolPattern
+| extend Product = case(
+    Haystack matches regex @"(?i)anydesk", "AnyDesk",
+    Haystack matches regex @"(?i)teamviewer", "TeamViewer",
+    Haystack matches regex @"(?i)screen[ _.-]?connect|connectwise[ _.-]?control", "ScreenConnect (ConnectWise Control)",
+    Haystack matches regex @"(?i)splashtop", "Splashtop",
+    Haystack matches regex @"(?i)pulseway", "Pulseway",
+    Haystack matches regex @"(?i)tailscale", "Tailscale",
+    Haystack matches regex @"(?i)ngrok", "Ngrok",
+    Haystack matches regex @"(?i)fleet[ _.-]?deck", "Fleetdeck",
+    Haystack matches regex @"(?i)tactical[ _.-]?rmm", "Tactical RMM",
+    Haystack matches regex @"(?i)teleport", "Teleport",
+    "Other match")
+| extend NamedIn = case(
+    Product in ("AnyDesk", "ScreenConnect (ConnectWise Control)"), "CISA AA23-025A, AA23-320A",
+    Product == "Other match", "",
+    "CISA AA23-320A")
+| summarize Devices = dcount(DeviceId), DeviceNames = make_set(DeviceName, 100), Versions = make_set(SoftwareVersion, 20),
+            Platforms = make_set(OSPlatform, 10)
+            by Product, NamedIn, SoftwareVendor, SoftwareName
+| project Product, SoftwareVendor, SoftwareName, Devices, Platforms, Versions, NamedIn, DeviceNames
+| order by Devices desc, Product asc

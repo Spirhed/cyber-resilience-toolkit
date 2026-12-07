@@ -1,0 +1,97 @@
+// TITLE       : Onboarded devices with active network adapters in more than one IPv4 network
+// ID          : OTL-MDE-04
+// CATEGORY    : 10-ot-and-disconnected
+// QUESTION    : Which onboarded devices have active adapters in more than one IP network, and so could bridge two zones?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceNetworkInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint. A role that can run advanced hunting
+//               queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : A computer with one adapter in the office network and one in the control network is a
+//               bridge that the boundary firewall does not see. It may have been set up for convenience or
+//               by a vendor and never documented. NSM ICT Security Principles 2.2.4 asks that the most
+//               critical subnets are isolated, and a dual-homed host defeats that isolation whatever the
+//               firewall rules say.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./10-ot-and-disconnected/mde-dual-homed-devices.kql
+// PARAMETERS  : lookback            - how far back to read adapter records. Default 7 days.
+//               assumedPrefix       - IPv4 prefix length used to group addresses into networks. Default 24.
+//                                     Learn says each IPAddresses element holds the subnet prefix, but not
+//                                     the name of that key, so the query does not read it. Set this to
+//                                     match how your networks are cut.
+//               ignoreAdapterNames  - adapter names to leave out, for example backup or cluster heartbeat
+//                                     adapters that are known and documented. Default empty.
+// HOW TO READ : One row per device with active adapters in two or more networks. Adapters is the number of
+//               active adapters with an IPv4 address, Networks the number of different networks. Addresses
+//               and AssumedNetworks show where the device is connected. ConnectedNetworkNames is the name
+//               Windows gives each network. A device that has addresses in both an IT range and an OT range
+//               is a finding. Expected multi-homed devices include Hyper-V and cluster hosts, backup
+//               servers, firewalls, laptops on wired and wireless at the same time, and devices with a VPN
+//               connection: confirm and document them, then add their adapter names to ignoreAdapterNames.
+// NEXT STEP   : For each device that bridges IT and OT, find the owner and the reason. Replace the bridge
+//               with a documented path through the boundary firewall or the OT DMZ, or disable the second
+//               adapter, with a date. Record accepted exceptions with an owner and compensating controls.
+//               Feed the result into the plan task "Review segmentation, administrative access and lateral
+//               movement risk".
+// MAPS TO     : Plan: review-boundaries | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: PR.IR-01, DE.CM-01 | NSM: 2.2.4, 2.4
+// LIMITATIONS : Covers onboarded devices only. Devices without the sensor, such as old HMIs and vendor PCs,
+//               are not seen; use Get-OfflineHostSnapshot.ps1 in this folder for those. IPv6 addresses are
+//               left out. The network of each address is assumed from assumedPrefix. Where your networks
+//               are smaller than the prefix, a bridge between two of them inside one prefix is missed; where
+//               they are larger, two adapters in the same network show as a finding. Adapters are left out
+//               by type only (Loopback and Tunnel). The query does not filter on TunnelType, because Learn
+//               does not document its value for adapters that are not tunnels, so VPN and other virtual
+//               adapters of another type are counted; AdapterNames and AdapterTypes show them. Adapters
+//               that are down at the time of the latest record are left out, so a bridge that is only
+//               connected now and then can be missed. An adapter that was removed still counts until its
+//               last record is older than lookback. Virtual switch adapters on hypervisors give rows that
+//               are expected.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicenetworkinfo-table (retrieved 2026-12-07) - table schema, IPAddresses and ConnectedNetworks
+//   - https://learn.microsoft.com/azure/sentinel/transition-advanced-hunting-tables (retrieved 2026-12-06) - IPAddresses is a string: parse with todynamic(tostring()), then IPAddress per element
+//   - https://learn.microsoft.com/defender-endpoint/configure-device-discovery (retrieved 2026-12-06) - ConnectedNetworks elements Name, Description and Category
+//   - https://learn.microsoft.com/en-us/dotnet/api/system.net.networkinformation.operationalstatus (retrieved 2026-12-06) - NetworkAdapterStatus values
+//   - https://learn.microsoft.com/en-us/dotnet/api/system.net.networkinformation.networkinterfacetype (retrieved 2026-12-06) - NetworkAdapterType values
+//   - https://learn.microsoft.com/en-us/kusto/query/parse-ipv4-function (retrieved 2026-12-06) - parse_ipv4()
+//   - https://learn.microsoft.com/en-us/kusto/query/ipv4-is-in-any-range-function (retrieved 2026-12-06) - ipv4_is_in_any_range()
+//   - https://learn.microsoft.com/en-us/kusto/query/format-ipv4-mask-function (retrieved 2026-12-06) - format_ipv4_mask()
+//   - https://learn.microsoft.com/kusto/query/make-set-aggregation-function (retrieved 2026-12-07) - make_set()
+//   - https://nsm.no/advice-and-guidance/publications/nsm-ict-security-principles (retrieved 2026-12-06) - NSM ICT Security Principles 2.1, measure 2.2.4
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 7d;                       // how far back to read adapter records
+let assumedPrefix = 24;                  // IPv4 prefix length used to group addresses into networks
+let ignoreAdapterNames = dynamic([]);    // adapter names to leave out, for example dynamic(["Backup", "Heartbeat"])
+let latestAdapter =
+    DeviceNetworkInfo
+    | where Timestamp > ago(lookback)
+    | summarize arg_max(Timestamp, DeviceName, NetworkAdapterName, NetworkAdapterType, NetworkAdapterStatus,
+                        IPAddresses, ConnectedNetworks) by DeviceId, MacAddress
+    | where NetworkAdapterStatus == "Up"
+    | where NetworkAdapterType !in ("Loopback", "Tunnel")
+    | where NetworkAdapterName !in (ignoreAdapterNames);
+let networkNames =
+    latestAdapter
+    | where isnotempty(ConnectedNetworks)
+    | extend ConnectedNetworksExp = parse_json(ConnectedNetworks)
+    | mv-expand ConnectedNetwork = ConnectedNetworksExp
+    | extend NetworkName = tostring(ConnectedNetwork["Name"]), NetworkCategory = tostring(ConnectedNetwork["Category"])
+    | summarize ConnectedNetworkNames = make_set(NetworkName, 10), NetworkCategories = make_set(NetworkCategory, 5) by DeviceId;
+latestAdapter
+| extend IPs = todynamic(tostring(IPAddresses))
+| mv-expand IPs
+| extend IPAddress = tostring(IPs.IPAddress)
+| where isnotnull(parse_ipv4(IPAddress))
+| where not(ipv4_is_in_any_range(IPAddress, "127.0.0.0/8", "169.254.0.0/16"))
+| extend AssumedNetwork = format_ipv4_mask(IPAddress, assumedPrefix)
+| summarize LastSeen = max(Timestamp), Adapters = dcount(MacAddress), Networks = dcount(AssumedNetwork),
+            AssumedNetworks = make_set(AssumedNetwork, 10), Addresses = make_set(IPAddress, 10),
+            AdapterNames = make_set(NetworkAdapterName, 10), AdapterTypes = make_set(NetworkAdapterType, 5)
+            by DeviceId, DeviceName
+| where Adapters > 1 and Networks > 1
+| join kind=leftouter networkNames on DeviceId
+| project LastSeen, DeviceName, Adapters, Networks, AssumedNetworks, Addresses, AdapterNames, AdapterTypes,
+          ConnectedNetworkNames, NetworkCategories, DeviceId
+| order by Networks desc, DeviceName asc

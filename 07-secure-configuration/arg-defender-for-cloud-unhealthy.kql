@@ -1,0 +1,65 @@
+// TITLE       : Microsoft Defender for Cloud recommendations that are unhealthy, with severity and age
+// ID          : CFG-ARG-02
+// CATEGORY    : 07-secure-configuration
+// QUESTION    : Which Azure resources fail Microsoft Defender for Cloud recommendations, how severe are the
+//               failures, and how long have they been open?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : SecurityResources
+// PREREQS     : Microsoft Defender for Cloud on the subscriptions in scope. Reader or Security Reader on those
+//               subscriptions.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Defender for Cloud assesses Azure resources against its recommendations and records each failure
+//               with a severity and the date its status last changed. A high-severity recommendation that has
+//               been unhealthy for months is a configuration gap that has been accepted, knowingly or not. NSM
+//               ICT Security Principles 2.3.5 asks to verify active configurations, and the age of open findings
+//               is what the scorecard indicator Mitigation latency measures.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./07-secure-configuration/arg-defender-for-cloud-unhealthy.kql
+// PARAMETERS  : None. To see one severity, add | where severity =~ 'High' at the end.
+// HOW TO READ : One row per unhealthy recommendation per resource. severity comes from the recommendation
+//               metadata. daysUnhealthy counts days since statusChanged, the last change of status, which for an
+//               open finding is normally the day it became unhealthy. cause explains the status where the
+//               service gives one. remediation, userImpact and effort help plan the fix. portalLink opens the
+//               recommendation. Every row is a finding. An exempted resource is normally listed as Not
+//               applicable with the reason Exempted, so it is not in the result. An exemption can take up to
+//               24 hours to take effect, and a resource with a risk accepted (waiver) exemption might still
+//               appear: check the exemptions before you assign a row.
+// NEXT STEP   : Sort by severity and daysUnhealthy. Give each recommendation an owner and a date, or an
+//               exemption with a reason and an expiry. Report the number of High findings older than 30 days as
+//               a Mitigation latency figure, and re-run on a schedule as evidence for "Establish continuous
+//               security validation".
+// MAPS TO     : Plan: reduce-exposure, validate-security | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: ID.RA-01, PR.PS-01 | NSM: 2.3.5, 3.1.1
+// LIMITATIONS : Shows only what Defender for Cloud assesses, on subscriptions where it is enabled and that the
+//               account can read. Resources outside Azure appear only when they are connected to Defender for
+//               Cloud. A recommendation that changed status recently (for example after a resource was rebuilt)
+//               shows a short age even if the underlying gap is old. There is no history: keep each run.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/defender-for-cloud/resource-graph-samples (retrieved 2026-12-06) - sample queries and property paths for assessments
+//   - https://learn.microsoft.com/en-us/rest/api/defenderforcloud/assessments/get (retrieved 2026-12-06) - assessment properties and status codes
+//   - https://learn.microsoft.com/en-us/dotnet/api/microsoft.azure.management.security.models.assessmentstatusresponse.statuschangedate?view=az-ps-latest (retrieved 2026-12-06) - statusChangeDate
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-06) - tables and operators
+//   - https://learn.microsoft.com/azure/defender-for-cloud/exempt-resource (retrieved 2026-12-07) - an exempted resource is listed as Not applicable with reason Exempted; up to 24 hours to take effect; waiver exemptions might still appear in recommendations
+//   - https://learn.microsoft.com/sql/sql-server/azure-arc/troubleshoot-extension?view=sql-server-ver17#identify-extensions-missing-updates (retrieved 2026-12-07) - Resource Graph sample that uses datetime_diff() and now()
+// VALIDATION  : schema-checked 2026-12-07
+
+SecurityResources
+| where type =~ 'microsoft.security/assessments'
+| where tostring(properties.status.code) =~ 'Unhealthy'
+| extend severity = tostring(properties.metadata.severity)
+| extend severityRank = case(severity =~ 'High', 1, severity =~ 'Medium', 2, severity =~ 'Low', 3, 4)
+| extend statusChanged = todatetime(properties.status.statusChangeDate)
+| extend daysUnhealthy = datetime_diff('day', now(), statusChanged)
+// The assessed resource is the part of the assessment id before /providers/microsoft.security/assessments/.
+// The id is lower-cased first, so the match does not depend on how the id is cased.
+| extend assessedResourceId = extract('^(.+)/providers/microsoft.security/assessments/.+$', 1, tolower(id))
+| project recommendation = tostring(properties.displayName), severity, daysUnhealthy, assessedResourceId,
+          cause = tostring(properties.status.cause), statusChanged,
+          firstEvaluated = todatetime(properties.status.firstEvaluationDate),
+          categories = properties.metadata.categories,
+          remediation = tostring(properties.metadata.remediationDescription),
+          userImpact = tostring(properties.metadata.userImpact),
+          effort = tostring(properties.metadata.implementationEffort),
+          portalLink = tostring(properties.links.azurePortal), severityRank, subscriptionId, id
+| order by severityRank asc, daysUnhealthy desc

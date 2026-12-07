@@ -1,0 +1,96 @@
+// TITLE       : Azure Arc-enabled Windows servers by end-of-support status, with ESU state
+// ID          : OSV-ARG-01
+// CATEGORY    : 04-os-versions-and-end-of-support
+// QUESTION    : Which Azure Arc-enabled Windows servers run a Windows Server version that is out of support or will be within 12 or 24 months, and what ESU state does Azure Arc report for them?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources (microsoft.hybridcompute/machines)
+// PREREQS     : Servers connected to Azure Arc. Reader on the subscriptions or management groups in scope.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Azure Arc gives one view of on-premises and other-cloud servers. Under Microsoft's Fixed
+//               Lifecycle Policy, security updates stop when extended support ends unless a paid Extended
+//               Security Updates (ESU) program covers the server. The last ESU year for Windows Server 2012
+//               and 2012 R2 ended on 2026-10-13, and extended support for Windows Server 2016 ends on
+//               2027-01-12. A server without updates needs isolation, compensating controls and a
+//               replacement date with a budget owner.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer. Paste the query below the header, or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./04-os-versions-and-end-of-support/arg-arc-windows-server-end-of-support.kql
+// PARAMETERS  : None. Resource Graph does not document let statements, so the 365-day and 730-day horizons
+//               and the lifecycle dates are written into the query.
+// HOW TO READ : One row per Arc-enabled Windows machine. LifecycleProduct is matched from osSku.
+//               SecurityUpdatesEnd is the last day of security updates without ESU. LastEsuDate is the end of
+//               the last ESU year on Microsoft's lifecycle page, empty when no ESU is listed. Status is
+//               Unsupported, EndsWithin12Months, EndsWithin24Months or Supported from SecurityUpdatesEnd, and
+//               NotInReference when osSku is not a Windows Server version in the query (for example Windows
+//               client or Azure Local). esuEligibility, esuKeyState and esuLicenseAssignment are the ESU state
+//               Azure Arc reports. A server with esuKeyState Active is still Unsupported after LastEsuDate.
+//               agentStatus Disconnected means the OS data may be out of date. Priority orders the rows.
+// NEXT STEP   : Put Unsupported and EndsWithin12Months servers in the register of unsupported systems with an
+//               owner, isolation, compensating controls, a replacement date and a budget owner. For Windows
+//               Server 2016, decide before 2027-01-12 whether to upgrade, replace or buy ESU. The result is
+//               evidence for the tasks "Reassess the organisation's cyber risk" and "Review supply chains,
+//               firmware and critical infrastructure".
+// MAPS TO     : Plan: reassess-risk, review-dependencies | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: ID.AM-08, PR.PS-02 | NSM: 1.2.4, 2.3.1
+// LIMITATIONS : Sees only servers connected to Azure Arc. The match on osSku assumes the SKU text contains
+//               the Windows Server name and year, as in Microsoft's samples. Windows Server 2008 (not R2),
+//               Annual Channel releases, Windows client and Azure Local show as NotInReference. The dates are
+//               copied from Microsoft lifecycle pages read on 2026-12-06 and kept in
+//               reference/windows-lifecycle.csv; check them before you act. The ESU fields show what Arc
+//               reports, not whether a paid ESU agreement is in place.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/rest/api/hybridcompute/machines/get (retrieved 2026-12-06) - machine properties osSku, osName, osVersion, osType, status, lastStatusChange, licenseProfile.esuProfile, softwareAssurance, StatusTypes and ESU enumerations (API 2026-09-01)
+//   - https://learn.microsoft.com/en-us/azure/azure-arc/servers/resource-graph-samples (retrieved 2026-12-07) - Resource Graph samples using properties.osSku, osName, osVersion and status
+//   - https://learn.microsoft.com/en-us/azure/azure-arc/multicloud-connector/multicloud-extended-security-updates (retrieved 2026-12-07) - Resource Graph sample using licenseProfile.esuProfile.licenseAssignmentState, esuKeyState and esuEligibility
+//   - https://learn.microsoft.com/en-us/azure/azure-arc/servers/windows-server-management-overview (retrieved 2026-12-07) - Resource Graph sample using licenseProfile.softwareAssurance.softwareAssuranceCustomer
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - supported operators
+//   - https://learn.microsoft.com/en-us/azure/governance/policy/samples/resource-graph-samples (retrieved 2026-12-07) - now() offsets in Resource Graph
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2008-r2 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2012 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2012-r2 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2016 (retrieved 2026-12-06) - end dates and ESU
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2019 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2022 (retrieved 2026-12-06) - end dates
+//   - https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2025 (retrieved 2026-12-06) - end dates
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type =~ 'microsoft.hybridcompute/machines'
+| where tostring(properties.osType) =~ 'windows'
+| extend osSku = tostring(properties.osSku), osVersion = tostring(properties.osVersion),
+         agentStatus = tostring(properties.status), lastStatusChange = todatetime(properties.lastStatusChange)
+| extend sku = tolower(osSku)
+| extend LifecycleProduct = iff(sku contains 'server 2008 r2', 'Windows Server 2008 R2',
+                            iff(sku contains 'server 2012 r2', 'Windows Server 2012 R2',
+                            iff(sku contains 'server 2012', 'Windows Server 2012',
+                            iff(sku contains 'server 2016', 'Windows Server 2016',
+                            iff(sku contains 'server 2019', 'Windows Server 2019',
+                            iff(sku contains 'server 2022', 'Windows Server 2022',
+                            iff(sku contains 'server 2025', 'Windows Server 2025', 'NotInReference')))))))
+| extend SecurityUpdatesEnd = todatetime(
+         iff(LifecycleProduct == 'Windows Server 2008 R2', '2020-01-14',
+         iff(LifecycleProduct == 'Windows Server 2012 R2', '2023-10-10',
+         iff(LifecycleProduct == 'Windows Server 2012', '2023-10-10',
+         iff(LifecycleProduct == 'Windows Server 2016', '2027-01-12',
+         iff(LifecycleProduct == 'Windows Server 2019', '2029-01-09',
+         iff(LifecycleProduct == 'Windows Server 2022', '2031-10-14',
+         iff(LifecycleProduct == 'Windows Server 2025', '2034-11-14', ''))))))))
+| extend LastEsuDate = todatetime(
+         iff(LifecycleProduct == 'Windows Server 2008 R2', '2024-01-09',
+         iff(LifecycleProduct in ('Windows Server 2012', 'Windows Server 2012 R2'), '2026-10-13',
+         iff(LifecycleProduct == 'Windows Server 2016', '2030-01-08', ''))))
+| extend Status = iff(isnotnull(SecurityUpdatesEnd),
+                  iff(SecurityUpdatesEnd < now(), 'Unsupported',
+                  iff(SecurityUpdatesEnd < now(+365d), 'EndsWithin12Months',
+                  iff(SecurityUpdatesEnd < now(+730d), 'EndsWithin24Months', 'Supported'))),
+                  'NotInReference')
+| extend Priority = iff(Status == 'Unsupported', 1, iff(Status == 'EndsWithin12Months', 2,
+                    iff(Status == 'EndsWithin24Months', 3, iff(Status == 'NotInReference', 4, 5))))
+| extend esuEligibility = tostring(properties.licenseProfile.esuProfile.esuEligibility),
+         esuKeyState = tostring(properties.licenseProfile.esuProfile.esuKeyState),
+         esuLicenseAssignment = tostring(properties.licenseProfile.esuProfile.licenseAssignmentState),
+         softwareAssurance = tostring(properties.licenseProfile.softwareAssurance.softwareAssuranceCustomer)
+| project id, name, Priority, Status, LifecycleProduct, SecurityUpdatesEnd, LastEsuDate, osSku, osVersion,
+          agentStatus, lastStatusChange, esuEligibility, esuKeyState, esuLicenseAssignment, softwareAssurance,
+          resourceGroup, subscriptionId, location
+| order by Priority asc, SecurityUpdatesEnd asc, name asc

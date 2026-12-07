@@ -1,0 +1,101 @@
+// TITLE       : Minimum TLS version across storage, SQL, Cosmos DB, Redis, messaging and IoT Hub
+// ID          : CLD-ARG-09
+// CATEGORY    : 09-cloud-platform-services
+// QUESTION    : Which platform services state a minimum TLS version below 1.2, state none at all, or still
+//               offer a port without TLS?
+// DATA SOURCE : Azure Resource Graph
+// TABLES      : Resources
+// PREREQS     : Reader on the subscriptions or management groups to examine. No agent or data collection is
+//               needed.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Microsoft announced that TLS 1.2 or later would be required for all connections to Azure
+//               services by 31 August 2025, unless the documentation of a service says otherwise, and several
+//               services have their own dates. After such a date a lower setting may no longer be honoured,
+//               but it still shows a configuration that has not been brought up to date. One list of the
+//               minimum TLS version per service is also the transport part of a cryptographic inventory. NSM ICT Security Principles 2.7.2 asks for encryption with recommended algorithms,
+//               2.3.3 for deactivating unnecessary functionality, and NIST CSF 2.0 PR.DS-02 for protection of
+//               data in transit.
+// HOW TO RUN  : Azure portal > Resource Graph Explorer: paste the query below the header. Or run
+//               tools/Invoke-ArgQuery.ps1 -Path ./09-cloud-platform-services/arg-minimum-tls-version-summary.kql -UseTenantScope
+// PARAMETERS  : None. The Resource Graph language reference does not list the let statement, so the query has
+//               no parameters.
+// HOW TO READ : One row per resource, most findings first. Setting is the property name for the type, RawValue
+//               the value as stored, and MinimumTls the value normalised to 1.0, 1.1, 1.2, 1.3, Not set or
+//               Other. Findings is a list separated by semicolons:
+//               TLS_BELOW_1_2 - MinimumTls is 1.0 or 1.1. Service Bus and Event Hubs namespaces created with
+//               an API version before 2022-01-01-preview have 1.0 here.
+//               MINIMUM_NOT_SET - no value, so the service default applies. For storage accounts Microsoft
+//               documents that requests with TLS 1.0 or later are then permitted.
+//               NON_TLS_PORT_ENABLED - Azure Cache for Redis with the non-TLS port enabled.
+//               Other means a value the query does not map; read RawValue.
+// NEXT STEP   : Set the minimum to 1.2 on every resource with a finding, after you have checked the logs for
+//               clients that still connect with older versions. Close the non-TLS port on Redis caches. Add
+//               the result to the cryptographic inventory together with CLD-ARG-04 (App Service) and
+//               CLD-ARG-06 (API Management). Keep the CSV as evidence for "Begin a cryptographic inventory and
+//               PQC risk assessment".
+// MAPS TO     : Plan: inventory-cryptography, map-exposure | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.DS-02, PR.PS-01 | NSM: 2.7.2, 2.7.4, 2.3.3
+// LIMITATIONS : Covers 11 resource types. App Service is in CLD-ARG-04 and API Management in CLD-ARG-06. For
+//               PostgreSQL and MySQL flexible servers the TLS version is a server parameter, which is not in
+//               the resource record, so they are not covered. The setting is the minimum the service accepts;
+//               it does not show which versions clients actually use. Shows only subscriptions the signed-in
+//               account can read. Values may lag a recent change.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/lifecycle/announcements/tls-support-ending-10-31-2024 (retrieved 2026-12-06) - TLS 1.2 or later required for connections to Azure services by 31 August 2025
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.storage/storageaccounts (retrieved 2026-12-06) - minimumTlsVersion TLS1_0, TLS1_1, TLS1_2, TLS1_3
+//   - https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-minimum-version (retrieved 2026-12-06) - TLS 1.0 or later permitted when the property is not set
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.sql/servers (retrieved 2026-12-06) - minimalTlsVersion
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.sql/managedinstances (retrieved 2026-12-06) - minimalTlsVersion
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.documentdb/databaseaccounts (retrieved 2026-12-06) - minimalTlsVersion Tls, Tls11, Tls12
+//   - https://learn.microsoft.com/en-us/azure/cosmos-db/self-serve-minimum-tls-enforcement (retrieved 2026-12-06) - Tls12 default for new accounts; TLS 1.2 or higher required from 31 August 2025
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.cache/redis (retrieved 2026-12-06) - minimumTlsVersion 1.0, 1.1, 1.2; enableNonSslPort
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.cache/redisenterprise (retrieved 2026-12-06) - minimumTlsVersion
+//   - https://learn.microsoft.com/en-us/azure/azure-cache-for-redis/cache-remove-tls-10-11 (retrieved 2026-12-06) - TLS 1.2 requirement enforced from 1 April 2025
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.servicebus/namespaces (retrieved 2026-12-06) - minimumTlsVersion 1.0 to 1.3
+//   - https://learn.microsoft.com/en-us/azure/service-bus-messaging/transport-layer-security-configure-minimum-version (retrieved 2026-12-06) - value 1.0 for namespaces created with an api-version before 2022-01-01-preview
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.eventhub/namespaces (retrieved 2026-12-06) - minimumTlsVersion 1.0 to 1.3
+//   - https://learn.microsoft.com/en-us/azure/event-hubs/transport-layer-security-configure-minimum-version (retrieved 2026-12-06) - value 1.0 for namespaces created with an api-version before 2022-01-01-preview
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.eventgrid/topics (retrieved 2026-12-06) - minimumTlsVersionAllowed 1.0, 1.1, 1.2
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.eventgrid/domains (retrieved 2026-12-06) - minimumTlsVersionAllowed 1.0, 1.1, 1.2
+//   - https://learn.microsoft.com/en-us/azure/templates/microsoft.devices/iothubs (retrieved 2026-12-06) - minTlsVersion
+//   - https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-tls-support (retrieved 2026-12-06) - set minTlsVersion to 1.2; support for TLS 1.0 and 1.1 ended on 31 August 2025
+//   - https://learn.microsoft.com/en-us/azure/governance/resource-graph/concepts/query-language (retrieved 2026-12-07) - supported operators in Resource Graph
+//   - https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/migration-inventory (retrieved 2026-12-07) - Resource Graph sample query that uses case() and strcat()
+// VALIDATION  : schema-checked 2026-12-07
+
+Resources
+| where type in~ ('microsoft.storage/storageaccounts', 'microsoft.sql/servers', 'microsoft.sql/managedinstances',
+                  'microsoft.documentdb/databaseaccounts', 'microsoft.cache/redis', 'microsoft.cache/redisenterprise',
+                  'microsoft.servicebus/namespaces', 'microsoft.eventhub/namespaces', 'microsoft.eventgrid/topics',
+                  'microsoft.eventgrid/domains', 'microsoft.devices/iothubs')
+| extend Setting = case(
+    type in~ ('microsoft.sql/servers', 'microsoft.sql/managedinstances', 'microsoft.documentdb/databaseaccounts'), 'minimalTlsVersion',
+    type in~ ('microsoft.eventgrid/topics', 'microsoft.eventgrid/domains'), 'minimumTlsVersionAllowed',
+    type =~ 'microsoft.devices/iothubs', 'minTlsVersion',
+    'minimumTlsVersion')
+| extend RawValue = case(
+    Setting == 'minimalTlsVersion', tostring(properties.minimalTlsVersion),
+    Setting == 'minimumTlsVersionAllowed', tostring(properties.minimumTlsVersionAllowed),
+    Setting == 'minTlsVersion', tostring(properties.minTlsVersion),
+    tostring(properties.minimumTlsVersion))
+| extend MinimumTls = case(
+    RawValue in~ ('TLS1_0', 'Tls', '1.0'), '1.0',
+    RawValue in~ ('TLS1_1', 'Tls11', '1.1'), '1.1',
+    RawValue in~ ('TLS1_2', 'Tls12', '1.2'), '1.2',
+    RawValue in~ ('TLS1_3', '1.3'), '1.3',
+    isempty(RawValue) or RawValue =~ 'None', 'Not set',
+    'Other')
+| extend NonTlsPort = iff(type =~ 'microsoft.cache/redis', tostring(properties.enableNonSslPort), '')
+// Each check is 1 when it is a finding.
+| extend TlsBelow12 = iff(MinimumTls in ('1.0', '1.1'), 1, 0)
+| extend NotSet = iff(MinimumTls == 'Not set', 1, 0)
+| extend NonTls = iff(NonTlsPort =~ 'true', 1, 0)
+| extend FindingCount = TlsBelow12 + NotSet + NonTls
+| extend Findings = strcat(
+    iff(TlsBelow12 == 1, 'TLS_BELOW_1_2;', ''),
+    iff(NotSet == 1, 'MINIMUM_NOT_SET;', ''),
+    iff(NonTls == 1, 'NON_TLS_PORT_ENABLED;', ''))
+| project Resource = name, Type = type, ResourceGroup = resourceGroup, SubscriptionId = subscriptionId,
+          Location = location, Setting, RawValue, MinimumTls, NonTlsPort, FindingCount, Findings, id
+| order by FindingCount desc, id asc

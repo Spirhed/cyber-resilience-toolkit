@@ -1,0 +1,51 @@
+// TITLE       : Microsoft Defender Antivirus status on online Configuration Manager clients, oldest quick scan first
+// ID          : CFG-CMP-01
+// CATEGORY    : 07-secure-configuration
+// QUESTION    : On which online clients is Microsoft Defender Antivirus protection off, out of date or not
+//               scanning?
+// DATA SOURCE : Configuration Manager CMPivot
+// TABLES      : EPStatus
+// PREREQS     : Configuration Manager current branch 1910 or later (the EPStatus entity). Clients on Windows 10
+//               or Windows Server 2016 or later with Microsoft Defender Antivirus running, and Windows
+//               PowerShell 4 or later. The Run CMPivot permission on the collection and Read on Inventory
+//               Reports; before version 2107 also Read on SMS Scripts and the default scope. From version
+//               1906 the built-in Security Administrator role holds Run CMPivot, Read on Inventory Reports and
+//               Read on SMS Scripts.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Central reports show the state a console last received. CMPivot asks the clients now. When a
+//               protection was switched off during troubleshooting and never switched back on, a live query is
+//               the quickest way to find it. NSM ICT Security Principles 2.3.8 asks not to deactivate exploit
+//               protection functions, and antivirus that has been switched off is the most common case.
+// HOW TO RUN  : Configuration Manager console > Assets and Compliance > Device Collections. Select a small
+//               pilot collection first and start CMPivot. Copy the query without the header with
+//               .\tools\Get-QueryText.ps1 -Path .\07-secure-configuration\cmpivot-defender-antivirus-status.kql | Set-Clipboard
+//               and paste it into the query window. Move to larger collections when the pilot works.
+// PARAMETERS  : None.
+// HOW TO READ : One row per client that answered. Microsoft documents the EPStatus entity (status of the
+//               antimalware software) but not its column list, so the query returns all columns instead of
+//               naming them. Sorting on QuickScanEndTime, which Microsoft uses in its own CMPivot example, puts
+//               the clients with the oldest quick scan first. Review the columns for protection state, running
+//               mode and signature age. Clients in the collection that are missing from the result did not
+//               answer: see the query summary for offline and failed clients.
+// NEXT STEP   : For each client with protection off or old signatures, find out why and restore the setting
+//               through the central policy. Clients that fail the query may not run Defender Antivirus at all:
+//               check them with CFG-MDE-03 or Get-HardeningSnapshot.ps1. Record exceptions with an expiry date.
+// MAPS TO     : Plan: reduce-exposure, validate-security | Scorecard: Mitigation latency |
+//               NIST CSF 2.0: PR.PS-01, DE.CM-09 | NSM: 2.3.8, 3.1.3
+// LIMITATIONS : CMPivot runs live against clients that are online in the chosen collection; offline clients are
+//               not in the result. CMPivot returns data only for clients of the current site unless it runs
+//               from the central administration site. The entity needs Windows 10 or Windows Server 2016 or
+//               later with Microsoft Defender Antivirus running. Because the columns are not documented, their
+//               names can change between versions. CMPivot limits the size of the result per device and in
+//               total.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-overview (retrieved 2026-12-06) - entities, operators, requirements and limits
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot-changes (retrieved 2026-12-06) - EPStatus added in version 1910, example using QuickScanEndTime
+//   - https://learn.microsoft.com/en-us/intune/configmgr/core/servers/manage/cmpivot (retrieved 2026-12-06) - starting CMPivot and permissions
+//   - https://learn.microsoft.com/intune/configmgr/core/servers/manage/cmpivot#prerequisites (retrieved 2026-12-07) - permissions by version (Read on SMS Scripts and the default scope not needed from 2107), PowerShell 4 or later on clients, current site unless central administration site
+//   - https://learn.microsoft.com/intune/configmgr/core/servers/manage/cmpivot-changes#cmpivot-changes-for-version-1906 (retrieved 2026-12-07) - Security Administrator role holds Read on SMS Script, Run CMPivot and Read on Inventory Report from version 1906
+// VALIDATION  : schema-checked 2026-12-07
+
+EPStatus
+| order by QuickScanEndTime asc

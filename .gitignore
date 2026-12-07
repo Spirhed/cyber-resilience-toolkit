@@ -1,0 +1,15 @@
+# Results from runs. They describe real systems and are confidential:
+# they never belong in this repository. Keep them where audit evidence is kept.
+out/
+
+# Local lists of targets for the network probes. They name real hosts.
+endpoints.txt
+servers.txt
+
+# Operating system and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local settings of AI coding tools
+.claude/

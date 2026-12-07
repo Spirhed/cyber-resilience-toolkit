@@ -1,0 +1,112 @@
+// TITLE       : Servers that connect to, or serve, industrial protocol ports, from VM insights connection data
+// ID          : OTL-LAW-01
+// CATEGORY    : 10-ot-and-disconnected
+// QUESTION    : Which monitored servers make or accept TCP connections on industrial protocol ports, with whom, and how often do the connections fail?
+// DATA SOURCE : Azure Monitor Log Analytics
+// TABLES      : VMConnection
+// PREREQS     : Servers that already send VM insights Map data (Dependency Agent) to the workspace. Read
+//               access to the Log Analytics workspace. Do not install the Dependency Agent for this
+//               query: it is deprecated and retires on 30 June 2028.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Historians, OPC servers and data collectors in the OT DMZ can be Windows servers that IT
+//               already monitors. Their connections show which systems depend on OT data and which paths
+//               cross the boundary. NSM ICT Security Principles 2.2.4 and 2.5 ask that the most critical
+//               subnets are isolated and that data flows are controlled. A list of real flows is the
+//               starting point for a firewall rule set that allows only what is needed.
+// HOW TO RUN  : Azure portal > Log Analytics workspace > Logs. Paste the query below the header, or run
+//               tools/Invoke-LawQuery.ps1 -Path ./10-ot-and-disconnected/law-industrial-protocol-connections.kql -WorkspaceId <workspace id>
+// PARAMETERS  : lookback        - how far back to look. Default 14 days.
+//               industrialPorts - the port list. It is the same list as reference/ot-protocol-ports.csv;
+//                                 the query uses the TCP rows, because VMConnection records TCP only.
+// HOW TO READ : One row per server, direction, source, destination and port. Role "Client of an industrial
+//               service" means the server connects out to a device or service on an industrial port.
+//               Role "Serves an industrial protocol" means other systems connect to this server on that
+//               port. RemoteIp is the other end. LinksFailed above zero on outbound rows shows connections
+//               that were attempted but did not succeed, for example because a firewall blocked them or
+//               the device is gone. A match on the port does not prove which protocol was used.
+// NEXT STEP   : Confirm each flow with the OT owner and write it into the zone and conduit documentation:
+//               source, destination, port, owner and purpose. Remove flows nobody can explain. Use the
+//               confirmed list as the allow list for the boundary firewall. This feeds the plan tasks
+//               "Review segmentation, administrative access and lateral movement risk" and "Review supply
+//               chains, firmware and critical infrastructure".
+// MAPS TO     : Plan: review-boundaries, review-dependencies | Scorecard: Ownership and visibility |
+//               NIST CSF 2.0: PR.IR-01, DE.CM-01 | NSM: 2.2.4, 2.5
+// LIMITATIONS : Only servers with the Dependency Agent send VMConnection data. The VM insights Map feature
+//               and the Dependency Agent are deprecated and retire on 30 June 2028; data already in the
+//               workspace stays for its retention period. VMConnection records TCP only, so UDP-based
+//               protocols such as BACnet and PROFINET real-time traffic are not seen. The match is on the
+//               destination port only, so other services on the same ports give false positives.
+//               Controllers and field devices never appear as the monitored computer. For new monitoring
+//               of OT traffic, use an OT network sensor or the Defender XDR query in this folder.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/vmconnection (retrieved 2026-12-07) - table schema, Direction values, TCP only, LinksFailed outbound only
+//   - https://learn.microsoft.com/azure/azure-monitor/vm/vminsights-maps-retirement (retrieved 2026-12-07) - Map and Dependency Agent retire on 30 June 2028
+//   - https://learn.microsoft.com/kusto/query/make-set-aggregation-function (retrieved 2026-12-07) - make_set()
+//   - https://www.iana.org/assignments/service-names-port-numbers (retrieved 2026-12-06) - service names and port numbers, one search per port as listed in reference/ot-protocol-ports.csv
+//   - https://nsm.no/advice-and-guidance/publications/nsm-ict-security-principles (retrieved 2026-12-06) - NSM ICT Security Principles 2.1, measure 2.2.4 and principle 2.5
+// VALIDATION  : schema-checked 2026-12-07
+
+let lookback = 14d;    // how far back to look
+// Same rows as reference/ot-protocol-ports.csv (IANA service name and port number registry).
+let industrialPorts = datatable(Port:int, Transport:string, Protocol:string, UsedFor:string)
+[
+    502, "tcp", "mbap", "Modbus Application Protocol",
+    502, "udp", "mbap", "Modbus Application Protocol",
+    802, "tcp", "mbap-s", "Modbus Application Protocol Secure",
+    802, "udp", "mbap-s", "Modbus Application Protocol Secure",
+    102, "tcp", "iso-tsap", "ISO-TSAP Class 0",
+    102, "udp", "iso-tsap", "ISO-TSAP Class 0",
+    20000, "tcp", "dnp", "DNP",
+    20000, "udp", "dnp", "DNP",
+    19999, "tcp", "dnp-sec", "Distributed Network Protocol - Secure",
+    19999, "udp", "dnp-sec", "Distributed Network Protocol - Secure",
+    44818, "tcp", "EtherNet-IP-2", "EtherNet/IP messaging",
+    44818, "udp", "EtherNet-IP-2", "EtherNet/IP messaging",
+    2222, "tcp", "EtherNet-IP-1", "EtherNet/IP I/O",
+    2222, "udp", "EtherNet-IP-1", "EtherNet/IP I/O",
+    47808, "tcp", "bacnet", "Building Automation and Control Networks",
+    47808, "udp", "bacnet", "Building Automation and Control Networks",
+    4840, "tcp", "opcua-tcp", "OPC UA Connection Protocol",
+    4840, "udp", "opcua-udp", "OPC UA Multicast Datagram Protocol",
+    4843, "tcp", "opcua-tls", "OPC UA TCP Protocol over TLS/SSL",
+    4843, "udp", "opcua-tls", "OPC UA TCP Protocol over TLS/SSL",
+    2404, "tcp", "iec-104", "IEC 60870-5-104 process control over IP",
+    2404, "udp", "iec-104", "IEC 60870-5-104 process control over IP",
+    19998, "tcp", "iec-104-sec", "IEC 60870-5-104 process control - secure",
+    5094, "tcp", "hart-ip", "HART-IP",
+    5094, "udp", "hart-ip", "HART-IP",
+    34962, "tcp", "profinet-rt", "PROFInet RT Unicast",
+    34962, "udp", "profinet-rt", "PROFInet RT Unicast",
+    34963, "tcp", "profinet-rtm", "PROFInet RT Multicast",
+    34963, "udp", "profinet-rtm", "PROFInet RT Multicast",
+    34964, "tcp", "profinet-cm", "PROFInet Context Manager",
+    34964, "udp", "profinet-cm", "PROFInet Context Manager",
+    1089, "tcp", "ff-annunc", "FF Annunciation",
+    1089, "udp", "ff-annunc", "FF Annunciation",
+    1090, "tcp", "ff-fms", "FF Fieldbus Message Specification",
+    1090, "udp", "ff-fms", "FF Fieldbus Message Specification",
+    1091, "tcp", "ff-sm", "FF System Management",
+    1091, "udp", "ff-sm", "FF System Management",
+    34980, "tcp", "ethercat", "EtherCAT Port",
+    34980, "udp", "ethercat", "EtherCAT Port"
+];
+// VMConnection records TCP only, so one row per port remains.
+let tcpPorts =
+    industrialPorts
+    | where Transport == "tcp"
+    | project Port, IndustrialProtocol = Protocol, UsedFor;
+let tcpPortNumbers = tcpPorts | distinct Port;
+VMConnection
+| where TimeGenerated > ago(lookback)
+| where DestinationPort in (tcpPortNumbers)
+| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+            LinksEstablished = sum(LinksEstablished), LinksFailed = sum(LinksFailed),
+            BytesSent = sum(BytesSent), BytesReceived = sum(BytesReceived),
+            Processes = make_set(ProcessName, 10)
+            by Computer, Direction, SourceIp, DestinationIp, DestinationPort, RemoteIp
+| join kind=inner tcpPorts on $left.DestinationPort == $right.Port
+| extend Role = iff(Direction == "outbound", "Client of an industrial service", "Serves an industrial protocol")
+| project Computer, Role, Direction, SourceIp, DestinationIp, DestinationPort, IndustrialProtocol, UsedFor,
+          RemoteIp, LinksEstablished, LinksFailed, BytesSent, BytesReceived, FirstSeen, LastSeen, Processes
+| order by Role asc, LinksFailed desc, LinksEstablished desc

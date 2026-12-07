@@ -1,0 +1,77 @@
+// TITLE       : Failed secure configuration checks for TLS, SMB, NTLM and other legacy protocols, per device
+// ID          : TLS-MDE-01
+// CATEGORY    : 06-tls-and-legacy-protocols
+// QUESTION    : Which devices fail Defender Vulnerability Management configuration checks that concern TLS, SSL, SMB, NTLM, LDAP, Kerberos or name resolution protocols?
+// DATA SOURCE : Microsoft Defender XDR advanced hunting
+// TABLES      : DeviceTvmSecureConfigurationAssessment, DeviceTvmSecureConfigurationAssessmentKB, DeviceInfo
+// PREREQS     : Devices onboarded to Microsoft Defender for Endpoint with Defender Vulnerability Management
+//               security configuration assessment. A role that can run advanced hunting queries.
+// AUTHOR      : Spirhed
+// VERSION     : 1.0.0 (2026-12-07)
+// WHY         : Old protocol versions and weak protocol settings are often on by default on older systems
+//               (SMBv1, TLS 1.0 and TLS 1.1 are examples) and stay on until someone turns them off. NSM
+//               measure 2.3.3 asks you to deactivate functionality you do not need, and 2.7.2 to use
+//               recommended algorithms. Defender Vulnerability Management already assesses many of these
+//               settings on onboarded devices. This query pulls out the failed checks that concern
+//               protocols, so they can be switched off in a planned way.
+// HOW TO RUN  : Defender portal > Hunting > Advanced hunting. Paste the query below the header, or run
+//               tools/Invoke-MdeHuntingQuery.ps1 -Path ./06-tls-and-legacy-protocols/mde-tls-and-protocol-configuration-findings.kql
+// PARAMETERS  : keywords  - words that mark a protocol setting. A check is included when its name or
+//                           description contains one of them. Add or remove words to widen or narrow it.
+//               lookback  - how far back to look for assessment results. Default 14 days.
+//               deviceAge - how recent the device record must be. Default 7 days.
+// HOW TO READ : One row per failed check per device, using the latest assessment in the lookback period.
+//               MatchedKeywords shows why the check was included; read ConfigurationName before acting,
+//               because a keyword can match a check that is not about a protocol. ConfigurationImpact is
+//               Defender's rating of the check's weight in the configuration score (1 to 10); rows are
+//               sorted by it. RiskDescription and RemediationOptions come from the Defender knowledge base.
+//               Internet-facing devices (IsInternetFacing) deserve attention first.
+// NEXT STEP   : Group the rows by ConfigurationName and give each group an owner. Before you change a
+//               setting, find out who still uses the protocol: TLS-LAW-01 (NTLMv1), TLS-LAW-02 (unsigned
+//               LDAP), TLS-LAW-03 (SMB1) and TLS-MDE-04 (NTLM) show actual use. Then switch the setting
+//               off for a pilot group and widen it. Keep the result as evidence for the plan tasks
+//               "Begin a cryptographic inventory and PQC risk assessment" and "Review segmentation,
+//               administrative access and lateral movement risk".
+// MAPS TO     : Plan: inventory-cryptography, review-boundaries | Scorecard: Cryptographic visibility |
+//               NIST CSF 2.0: PR.DS-02, PR.PS-01 | NSM: 2.3.3, 2.7.2
+// LIMITATIONS : Shows only the checks Defender has in its knowledge base, and only those whose name or
+//               description contains a keyword; a check with other wording is missed. The DeviceTvm*
+//               tables exist only in Defender XDR advanced hunting and return no rows in Microsoft
+//               Sentinel. Devices that are not onboarded, network devices and appliances are not covered.
+//               A failed check shows the setting, not whether the protocol is used.
+// SOURCES     :
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsecureconfigurationassessment-table (retrieved 2026-12-06) - table schema, IsApplicable and IsCompliant, ConfigurationImpact
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsecureconfigurationassessmentkb-table (retrieved 2026-12-06) - table schema, ConfigurationName, ConfigurationDescription, RiskDescription, RemediationOptions
+//   - https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceinfo-table (retrieved 2026-12-06) - table schema
+//   - https://learn.microsoft.com/en-us/windows-server/storage/file-server/troubleshoot/detect-enable-and-disable-smbv1-v2-v3 (retrieved 2026-12-06) - SMBv1 default on older Windows versions
+//   - https://learn.microsoft.com/en-us/windows/win32/secauthn/protocols-in-tls-ssl--schannel-ssp- (retrieved 2026-12-06) - TLS protocol version defaults per Windows version
+// VALIDATION  : schema-checked 2026-12-07
+
+let keywords = dynamic(["tls", "ssl", "cipher", "rc4", "ntlm", "lan manager", "wdigest", "smb", "digitally sign",
+                        "ldap", "kerberos", "llmnr", "multicast name resolution", "netbios"]);   // words that mark a protocol setting
+let lookback = 14d;    // how far back to look for assessment results
+let deviceAge = 7d;    // how recent the device record must be
+let matchedKb =
+    DeviceTvmSecureConfigurationAssessmentKB
+    | extend SearchText = strcat(ConfigurationName, " ", ConfigurationDescription)
+    | mv-apply Keyword = keywords to typeof(string) on (
+        where SearchText contains Keyword
+        | summarize MatchedKeywords = make_set(Keyword))
+    | where array_length(MatchedKeywords) > 0
+    | project ConfigurationId, ConfigurationName, MatchedKeywords, RiskDescription, RemediationOptions;
+let latestDevice =
+    DeviceInfo
+    | where Timestamp > ago(deviceAge)
+    | summarize arg_max(Timestamp, MachineGroup, IsInternetFacing) by DeviceId
+    | project DeviceId, MachineGroup, IsInternetFacing;
+DeviceTvmSecureConfigurationAssessment
+| where Timestamp > ago(lookback)
+| summarize arg_max(Timestamp, DeviceName, OSPlatform, IsCompliant, IsApplicable, ConfigurationImpact,
+                    ConfigurationCategory, ConfigurationSubcategory, Context) by DeviceId, ConfigurationId
+| where IsApplicable == 1 and IsCompliant == 0
+| join kind=inner matchedKb on ConfigurationId
+| join kind=leftouter latestDevice on DeviceId
+| project DeviceName, OSPlatform, MachineGroup, IsInternetFacing, ConfigurationName, ConfigurationImpact,
+          MatchedKeywords, ConfigurationCategory, ConfigurationSubcategory, RiskDescription, RemediationOptions,
+          ConfigurationId, Context, LastAssessed = Timestamp, DeviceId
+| order by ConfigurationImpact desc, DeviceName asc

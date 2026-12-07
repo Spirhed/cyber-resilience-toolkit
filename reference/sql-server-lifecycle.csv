@@ -1,0 +1,8 @@
+Product,Edition,Version,MainstreamEndDate,ExtendedEndDate,EsuAvailable,Notes,SourceUrl,VerifiedOn
+SQL Server 2012,Business Intelligence; Developer; Enterprise; Enterprise Core; Express; for Embedded Systems; Standard; Web,11.x,2017-07-11,2022-07-12,Ended,ESU Year 3 ended 2025-07-08.,https://learn.microsoft.com/en-us/lifecycle/products/microsoft-sql-server-2012,2026-12-06
+SQL Server 2014,Business Intelligence; Developer; Enterprise; Enterprise Core; Express; Standard; Web,12.x,2019-07-09,2024-07-09,Yes,ESU Year 1 to 2025-07-08. Year 2 to 2026-07-14. Year 3 to 2027-07-12.,https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2014,2026-12-06
+SQL Server 2016,Developer; Enterprise; Enterprise Core; Express; Standard; Web,13.x,2021-07-13,2026-07-14,Yes,ESU Year 1 to 2027-07-13. Year 2 to 2028-07-18. Year 3 to 2029-07-17.,https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2016,2026-12-06
+SQL Server 2017,on Linux (all editions); on Windows (all editions),14.x,2022-10-11,2027-10-12,No,,https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2017,2026-12-06
+SQL Server 2019,on Linux (all editions); on Windows (all editions),15.x,2025-02-28,2030-01-08,No,,https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2019,2026-12-06
+SQL Server 2022,on Linux (all editions); on Windows (all editions),16.x,2028-01-11,2033-01-11,No,,https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2022,2026-12-06
+SQL Server 2025,on Linux (all editions); on Windows (all editions),17.x,2031-01-06,2036-01-06,No,,https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2025,2026-12-06
